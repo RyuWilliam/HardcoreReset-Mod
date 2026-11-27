@@ -1,0 +1,24 @@
+name: HardcoreReset
+version: 1.2.0
+main: com.ryuwilliam.hardcorereset.HardcoreReset
+api-version: '26.3'
+description: Global hardcore world reset system
+author: RyuWilliam
+
+commands:
+  hcr:
+    description: Administración de HardcoreReset
+    usage: /hcr [info|start]
+    permission: hardcorereset.admin
+  run:
+    description: Comandos de las runs
+    usage: /run reset
+    permission: runs.admin
+
+permissions:
+  hardcorereset.admin:
+    description: Permite administrar el plugin
+    default: op
+  runs.admin:
+    description: Permite administrar las runs
+    default: op

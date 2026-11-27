@@ -1,0 +1,823 @@
+package com.ryuwilliam.hardcorereset.manager;
+
+import com.ryuwilliam.hardcorereset.HardcoreReset;
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.World;
+import org.bukkit.WorldCreator;
+import org.bukkit.advancement.Advancement;
+import org.bukkit.advancement.AdvancementProgress;
+import org.bukkit.entity.Player;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.util.Vector;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+public class GameManager {
+
+    private static final String CFG_ROUND = "round";
+    private static final String CFG_WORLD = "active-world";
+    private static final String CFG_SEED = "seed";
+    private static final String CFG_DELETE_OLD = "delete-old-worlds";
+    private static final String CFG_DELAY = "restart-delay-ticks";
+
+    private static final String DEFAULT_WORLD = "world";
+    private static final String NETHER_SUFFIX = "_nether";
+    private static final String END_SUFFIX = "_the_end";
+
+    // Punto de llegada vanilla al End (plataforma de obsidiana).
+    private static final int END_PLATFORM_X = 100;
+    private static final int END_PLATFORM_Y = 49;
+    private static final int END_PLATFORM_Z = 0;
+
+    private final HardcoreReset plugin;
+    private final NamespacedKey runIdKey;
+
+    private boolean restarting = false;
+    private int round = 1;
+    private long currentSeed;
+
+    // Guardamos SOLO el nombre del mundo. Nunca un World ni una Location entre
+    // runs: los resolvemos con Bukkit.getWorld(...) cada vez que hacen falta.
+    private String activeWorldName = DEFAULT_WORLD;
+
+    public GameManager(HardcoreReset plugin) {
+        this.plugin = plugin;
+        this.runIdKey = new NamespacedKey(plugin, "run-id");
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Arranque                                                              */
+    /* --------------------------------------------------------------------- */
+
+    public void initialize() {
+        plugin.saveDefaultConfig();
+
+        // 0 es un valor válido: lo deja así /run reset.
+        round = Math.max(0, plugin.getConfig().getInt(CFG_ROUND, 1));
+        activeWorldName = plugin.getConfig().getString(CFG_WORLD, DEFAULT_WORLD);
+        currentSeed = plugin.getConfig().getLong(CFG_SEED, 0L);
+
+        if (activeWorldName == null || activeWorldName.isBlank()) {
+            activeWorldName = DEFAULT_WORLD;
+        }
+
+        World active = Bukkit.getWorld(activeWorldName);
+
+        if (active == null) {
+            // Si el mundo guardado ya existe en disco se carga tal cual (la
+            // partida continúa donde estaba). Si no existe, se crea.
+            active = createOrLoadWorld(activeWorldName, currentSeed, World.Environment.NORMAL);
+        }
+
+        if (active == null) {
+            plugin.getLogger().severe(
+                    "No se pudo cargar el mundo activo '" + activeWorldName
+                            + "'. Usando '" + DEFAULT_WORLD + "'."
+            );
+            activeWorldName = DEFAULT_WORLD;
+            active = Bukkit.getWorld(DEFAULT_WORLD);
+        }
+
+        if (active == null) {
+            plugin.getLogger().severe(
+                    "El mundo por defecto tampoco existe. El plugin no puede continuar."
+            );
+            return;
+        }
+
+        currentSeed = active.getSeed();
+        saveState();
+
+        // Crea/carga el Nether y el End de esta run para que los portales no
+        // caigan en los mundos vanilla compartidos (the_nether / the_end).
+        ensureRunDimensions(activeWorldName, currentSeed);
+
+        plugin.getLogger().info(
+                "GameManager iniciado. Ronda: " + round
+                        + " | Mundo: " + activeWorldName
+                        + " | Seed: " + currentSeed
+        );
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Fin de ronda                                                          */
+    /* --------------------------------------------------------------------- */
+
+    public void restartRound() {
+        if (restarting) {
+            return;
+        }
+
+        restarting = true;
+
+        Bukkit.broadcastMessage("");
+        Bukkit.broadcastMessage("§c§l¡PARTIDA TERMINADA!");
+        Bukkit.broadcastMessage("§ePreparando una nueva ronda...");
+        Bukkit.broadcastMessage("");
+
+        // Sacar a los muertos de la pantalla de muerte lo antes posible.
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (player.isDead()) {
+                    player.spigot().respawn();
+                }
+            }
+        });
+
+        int delay = Math.max(1, plugin.getConfig().getInt(CFG_DELAY, 40));
+
+        Bukkit.getScheduler().runTaskLater(
+                plugin,
+                this::generateNewWorld,
+                delay
+        );
+    }
+
+    private void generateNewWorld() {
+        int newRound = round + 1;
+
+        String previousWorldName = activeWorldName;
+
+        long seed;
+        String worldName;
+
+        // Nombre único: nunca reutilizamos una carpeta de una ronda anterior.
+        // Esto era el fallo original: al reiniciar el servidor la ronda volvía
+        // a 1 y "round_2" ya existía, por lo que Paper cargaba el mundo viejo
+        // (semilla vieja + construcciones/cambios) en vez de generar uno nuevo.
+        do {
+            seed = ThreadLocalRandom.current().nextLong();
+            worldName = "round_" + newRound + "_" + seed;
+        } while (seed == currentSeed
+                || Bukkit.getWorld(worldName) != null
+                || worldFolderExists(worldName));
+
+        World newWorld;
+
+        try {
+            newWorld = createOrLoadWorld(worldName, seed, World.Environment.NORMAL);
+        } catch (Exception exception) {
+            plugin.getLogger().severe(
+                    "No se pudo generar el nuevo mundo: " + exception.getMessage()
+            );
+            exception.printStackTrace();
+            restarting = false;
+            Bukkit.broadcastMessage("§cNo se pudo generar la nueva ronda. Se mantiene la actual.");
+            return;
+        }
+
+        if (newWorld == null) {
+            plugin.getLogger().severe("No se pudo crear el mundo '" + worldName + "'.");
+            restarting = false;
+            Bukkit.broadcastMessage("§cNo se pudo generar la nueva ronda. Se mantiene la actual.");
+            return;
+        }
+
+        if (newWorld.getSeed() != seed) {
+            plugin.getLogger().warning(
+                    "El mundo '" + worldName + "' se cargó con una semilla distinta ("
+                            + newWorld.getSeed() + " != " + seed
+                            + "). Se aborta para no reutilizar un mundo viejo."
+            );
+            restarting = false;
+            Bukkit.broadcastMessage("§cNo se pudo generar la nueva ronda. Se mantiene la actual.");
+            return;
+        }
+
+        Location spawn = findSpawn(newWorld);
+
+        newWorld.setSpawnLocation(spawn);
+
+        // Nether y End propios de esta run. Mismo seed, nombres únicos.
+        ensureRunDimensions(worldName, seed);
+
+        activeWorldName = worldName;
+        currentSeed = newWorld.getSeed();
+        round = newRound;
+        saveState();
+
+        finishRoundTransition(worldName, previousWorldName, new HashSet<>(), 0);
+    }
+
+    /**
+     * Mueve a todos los jugadores al nuevo mundo. Si alguno sigue muerto
+     * (respawn pendiente) se reintenta unos ticks después.
+     *
+     * Solo se pasan nombres entre ticks; los World/Location se resuelven
+     * dentro del método para no quedarnos con objetos de una run vieja.
+     */
+    private void finishRoundTransition(
+            String newWorldName,
+            String previousWorldName,
+            Set<UUID> processed,
+            int attempt
+    ) {
+        World newWorld = Bukkit.getWorld(newWorldName);
+
+        if (newWorld == null) {
+            plugin.getLogger().severe(
+                    "El mundo de la nueva ronda '" + newWorldName + "' ya no está cargado."
+            );
+            restarting = false;
+            return;
+        }
+
+        boolean pending = false;
+
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (processed.contains(player.getUniqueId())) {
+                continue;
+            }
+
+            if (player.isDead()) {
+                player.spigot().respawn();
+                pending = true;
+                continue;
+            }
+
+            movePlayerToRound(player);
+            processed.add(player.getUniqueId());
+        }
+
+        if (pending && attempt < 20) {
+            Bukkit.getScheduler().runTaskLater(
+                    plugin,
+                    () -> finishRoundTransition(
+                            newWorldName,
+                            previousWorldName,
+                            processed,
+                            attempt + 1
+                    ),
+                    2L
+            );
+            return;
+        }
+
+        // Último intento para los que sigan muertos.
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (processed.contains(player.getUniqueId())) {
+                continue;
+            }
+            if (player.isDead()) {
+                player.spigot().respawn();
+            }
+            movePlayerToRound(player);
+            processed.add(player.getUniqueId());
+        }
+
+        Bukkit.broadcastMessage("§a¡Nueva ronda iniciada! §7(Ronda " + round + ")");
+
+        plugin.getLogger().info(
+                "Ronda " + round + " iniciada. Mundo: " + newWorldName
+                        + " | Seed: " + currentSeed
+        );
+
+        restarting = false;
+
+        scheduleOldWorldCleanup(previousWorldName);
+    }
+
+    private void movePlayerToRound(Player player) {
+        Location spawn = getActiveSpawn();
+
+        if (spawn == null) {
+            return;
+        }
+
+        resetPlayer(player);
+
+        // Limpia cama/ancla de la run anterior y fuerza el spawn de la nueva.
+        player.setRespawnLocation(null, true);
+        player.teleport(spawn);
+        player.setRespawnLocation(spawn, true);
+
+        // La brújula apunta siempre al spawn del overworld de ESTA run.
+        player.setCompassTarget(spawn);
+        player.setPortalCooldown(0);
+
+        // A partir de aquí este jugador pertenece a la run actual.
+        setStoredRunId(player, round);
+
+        player.sendTitle(
+                "§a§lRONDA " + round,
+                "§e¡Una nueva aventura comienza!",
+                10,
+                60,
+                20
+        );
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Reset de jugador                                                      */
+    /* --------------------------------------------------------------------- */
+
+    private void resetPlayer(Player player) {
+        player.getInventory().clear();
+        player.getInventory().setItemInOffHand(null);
+        player.getEnderChest().clear();
+
+        player.setLevel(0);
+        player.setExp(0f);
+        player.setTotalExperience(0);
+
+        player.resetMaxHealth();
+        player.setHealth(player.getMaxHealth());
+        player.setFoodLevel(20);
+        player.setSaturation(5f);
+        player.setExhaustion(0f);
+        player.setAbsorptionAmount(0);
+        player.setRemainingAir(player.getMaximumAir());
+
+        player.setFireTicks(0);
+        player.setFallDistance(0f);
+        player.setVelocity(new Vector(0, 0, 0));
+
+        player.setGameMode(GameMode.SURVIVAL);
+        player.setFlying(false);
+        player.setAllowFlight(false);
+        player.setInvulnerable(false);
+
+        for (PotionEffect effect : new ArrayList<>(player.getActivePotionEffects())) {
+            player.removePotionEffect(effect.getType());
+        }
+
+        resetAdvancements(player);
+    }
+
+    /**
+     * Los advancements viven en <mundo_principal>/advancements/<uuid>.json.
+     * Como el mundo principal no se borra, hay que revocarlos por código.
+     */
+    private void resetAdvancements(Player player) {
+        Iterator<Advancement> iterator = Bukkit.advancementIterator();
+
+        while (iterator.hasNext()) {
+            Advancement advancement = iterator.next();
+            AdvancementProgress progress = player.getAdvancementProgress(advancement);
+
+            for (String criteria : new ArrayList<>(progress.getAwardedCriteria())) {
+                progress.revokeCriteria(criteria);
+            }
+        }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Mundos                                                                */
+    /* --------------------------------------------------------------------- */
+
+    private World createOrLoadWorld(String name, long seed, World.Environment environment) {
+        World existing = Bukkit.getWorld(name);
+        if (existing != null) {
+            return existing;
+        }
+
+        WorldCreator creator = new WorldCreator(name)
+                .environment(environment)
+                .generateStructures(true);
+
+        if (seed != 0L) {
+            creator.seed(seed);
+        }
+
+        World world = Bukkit.createWorld(creator);
+
+        if (world != null && world.getEnvironment() != environment) {
+            plugin.getLogger().warning(
+                    "El mundo '" + name + "' se cargó con entorno " + world.getEnvironment()
+                            + " en vez de " + environment + "."
+            );
+        }
+
+        return world;
+    }
+
+    /**
+     * Crea/carga los tres mundos de una run:
+     *   <run>            NORMAL
+     *   <run>_nether     NETHER
+     *   <run>_the_end    THE_END
+     */
+    private void ensureRunDimensions(String baseName, long seed) {
+        if (baseName == null || baseName.equals(DEFAULT_WORLD)) {
+            return;
+        }
+
+        String netherName = baseName + NETHER_SUFFIX;
+        String endName = baseName + END_SUFFIX;
+
+        World nether = createOrLoadWorld(netherName, seed, World.Environment.NETHER);
+        World end = createOrLoadWorld(endName, seed, World.Environment.THE_END);
+
+        if (nether == null) {
+            plugin.getLogger().warning("No se pudo crear/cargar el Nether de la run: " + netherName);
+        }
+
+        if (end == null) {
+            plugin.getLogger().warning("No se pudo crear/cargar el End de la run: " + endName);
+        } else {
+            prepareEndPlatform(end);
+        }
+
+        plugin.getLogger().info(
+                "Dimensiones de la run: " + baseName + " [NORMAL]"
+                        + " | " + netherName + " ["
+                        + (nether == null ? "ERROR" : nether.getEnvironment()) + "]"
+                        + " | " + endName + " ["
+                        + (end == null ? "ERROR" : end.getEnvironment()) + "]"
+        );
+    }
+
+    /** Plataforma de llegada al End, igual que la vanilla en 100/49/0. */
+    private void prepareEndPlatform(World end) {
+        if (end.getBlockAt(END_PLATFORM_X, END_PLATFORM_Y, END_PLATFORM_Z)
+                .getType() == Material.OBSIDIAN) {
+            return;
+        }
+
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                end.getBlockAt(END_PLATFORM_X + dx, END_PLATFORM_Y, END_PLATFORM_Z + dz)
+                        .setType(Material.OBSIDIAN, false);
+
+                for (int dy = 1; dy <= 3; dy++) {
+                    end.getBlockAt(
+                            END_PLATFORM_X + dx,
+                            END_PLATFORM_Y + dy,
+                            END_PLATFORM_Z + dz
+                    ).setType(Material.AIR, false);
+                }
+            }
+        }
+
+        end.setSpawnLocation(END_PLATFORM_X, END_PLATFORM_Y + 1, END_PLATFORM_Z);
+    }
+
+    public Location getEndArrivalLocation(World end) {
+        prepareEndPlatform(end);
+
+        Location location = end.getSpawnLocation().clone();
+        location.setYaw(90f);
+        location.setPitch(0f);
+
+        return location;
+    }
+
+    private Location findSpawn(World world) {
+        Location spawn = world.getSpawnLocation().clone();
+
+        int y = world.getHighestBlockYAt(spawn.getBlockX(), spawn.getBlockZ());
+
+        spawn.setY(y + 1);
+        spawn.setPitch(0f);
+        spawn.setYaw(spawn.getYaw());
+
+        return spawn;
+    }
+
+    private boolean worldFolderExists(String name) {
+        List<Path> candidates = new ArrayList<>();
+
+        Path container = Bukkit.getWorldContainer().toPath();
+        candidates.add(container.resolve(name));
+        candidates.add(container.resolve("dimensions").resolve("minecraft").resolve(name));
+
+        World main = Bukkit.getWorld(DEFAULT_WORLD);
+        if (main != null) {
+            candidates.add(main.getWorldPath()
+                    .resolve("dimensions").resolve("minecraft").resolve(name));
+        }
+
+        for (Path candidate : candidates) {
+            if (Files.exists(candidate)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void scheduleOldWorldCleanup(String previousWorldName) {
+        if (previousWorldName == null
+                || previousWorldName.equals(activeWorldName)
+                || previousWorldName.equals(DEFAULT_WORLD)) {
+            return;
+        }
+
+        boolean delete = plugin.getConfig().getBoolean(CFG_DELETE_OLD, true);
+
+        List<String> oldWorlds = List.of(
+                previousWorldName,
+                previousWorldName + NETHER_SUFFIX,
+                previousWorldName + END_SUFFIX
+        );
+
+        // Dar tiempo a que los jugadores terminen de salir del mundo anterior.
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            for (String oldWorldName : oldWorlds) {
+                World oldWorld = Bukkit.getWorld(oldWorldName);
+
+                if (oldWorld == null) {
+                    continue;
+                }
+
+                if (!oldWorld.getPlayers().isEmpty()) {
+                    plugin.getLogger().warning(
+                            "El mundo anterior '" + oldWorldName
+                                    + "' todavía tiene jugadores; no se descarga."
+                    );
+                    continue;
+                }
+
+                Path folder = oldWorld.getWorldPath();
+
+                boolean unloaded = Bukkit.unloadWorld(oldWorld, false);
+
+                if (!unloaded) {
+                    plugin.getLogger().warning(
+                            "No se pudo descargar el mundo anterior '" + oldWorldName + "'."
+                    );
+                    continue;
+                }
+
+                if (!delete) {
+                    continue;
+                }
+
+                Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                    try {
+                        deleteDirectory(folder);
+                        plugin.getLogger().info(
+                                "Mundo anterior eliminado: " + folder
+                        );
+                    } catch (IOException exception) {
+                        plugin.getLogger().warning(
+                                "No se pudo eliminar el mundo anterior '" + folder
+                                        + "': " + exception.getMessage()
+                        );
+                    }
+                });
+            }
+        }, 100L);
+    }
+
+    private void deleteDirectory(Path path) throws IOException {
+        if (!Files.exists(path)) {
+            return;
+        }
+
+        try (var stream = Files.walk(path)) {
+            stream.sorted(Comparator.reverseOrder()).forEach(entry -> {
+                try {
+                    Files.deleteIfExists(entry);
+                } catch (IOException exception) {
+                    throw new RuntimeException(exception);
+                }
+            });
+        } catch (RuntimeException exception) {
+            Throwable cause = exception.getCause();
+            if (cause instanceof IOException ioException) {
+                throw ioException;
+            }
+            throw exception;
+        }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Persistencia / consultas                                              */
+    /* --------------------------------------------------------------------- */
+
+    public void saveState() {
+        plugin.getConfig().set(CFG_ROUND, round);
+        plugin.getConfig().set(CFG_WORLD, activeWorldName);
+        plugin.getConfig().set(CFG_SEED, currentSeed);
+        plugin.saveConfig();
+    }
+
+    /** /run reset: deja el contador en 0 y lo persiste. */
+    public int resetRunCounter() {
+        int previous = round;
+
+        round = 0;
+        saveState();
+
+        // Los jugadores conectados siguen en la misma run; solo actualizamos
+        // su run ID para que al reconectar no se les trate como run vieja.
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            setStoredRunId(player, 0);
+        }
+
+        return previous;
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Entrada / respawn / brújula                                           */
+    /* --------------------------------------------------------------------- */
+
+    public void handleJoin(Player player) {
+        World active = getActiveWorld();
+
+        if (active == null) {
+            return;
+        }
+
+        Location spawn = active.getSpawnLocation();
+
+        boolean hasRunId = player.getPersistentDataContainer()
+                .has(runIdKey, PersistentDataType.INTEGER);
+
+        int storedRunId = hasRunId
+                ? player.getPersistentDataContainer()
+                        .getOrDefault(runIdKey, PersistentDataType.INTEGER, 0)
+                : 0;
+
+        boolean sameRunWorld = isRunWorld(player.getWorld().getName());
+
+        // Tras /run reset el contador vale 0: no reseteamos a quien sigue en
+        // el mundo activo, solo le ponemos el ID al día.
+        if (round == 0 && sameRunWorld) {
+            setStoredRunId(player, 0);
+            player.setCompassTarget(spawn);
+            return;
+        }
+
+        // Si está en un mundo de esta run y ya tiene el ID actual, se respeta
+        // su ubicación (esto incluye estar desconectado en Nether o End).
+        // Si no tenía ID (migración desde la versión anterior) también se
+        // respeta su posición actual.
+        if (sameRunWorld && (!hasRunId || storedRunId == round)) {
+            if (!hasRunId) {
+                setStoredRunId(player, round);
+            }
+            player.setCompassTarget(spawn);
+            return;
+        }
+
+        // Run vieja, mundo borrado o jugador nuevo: reset completo.
+        if (player.isDead()) {
+            player.spigot().respawn();
+            Bukkit.getScheduler().runTask(plugin, () -> sendToRunSpawn(player, true));
+            return;
+        }
+
+        sendToRunSpawn(player, true);
+    }
+
+    private void sendToRunSpawn(Player player, boolean reset) {
+        Location spawn = getActiveSpawn();
+
+        if (spawn == null) {
+            return;
+        }
+
+        if (reset) {
+            resetPlayer(player);
+        }
+
+        player.setRespawnLocation(null, true);
+        player.teleport(spawn);
+        player.setRespawnLocation(spawn, true);
+        player.setCompassTarget(spawn);
+        player.setPortalCooldown(0);
+        setStoredRunId(player, round);
+    }
+
+    public void handleChangedWorld(Player player) {
+        if (isRunWorld(player.getWorld().getName())) {
+            updateCompass(player);
+        }
+    }
+
+    public void updateCompass(Player player) {
+        Location spawn = getActiveSpawn();
+
+        if (spawn != null) {
+            player.setCompassTarget(spawn);
+        }
+    }
+
+    private void setStoredRunId(Player player, int runId) {
+        player.getPersistentDataContainer().set(runIdKey, PersistentDataType.INTEGER, runId);
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Portales                                                              */
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * Devuelve el mundo destino del portal del Nether, o null si el portal no
+     * pertenece a la run activa.
+     */
+    public String resolveNetherTarget(String sourceWorldName) {
+        if (DEFAULT_WORLD.equals(activeWorldName)) {
+            return null;
+        }
+
+        if (sourceWorldName.equals(activeWorldName)) {
+            return netherWorldName();
+        }
+
+        if (sourceWorldName.equals(netherWorldName())) {
+            return activeWorldName;
+        }
+
+        return null;
+    }
+
+    /** Equivalente para el portal del End. */
+    public String resolveEndTarget(String sourceWorldName) {
+        if (DEFAULT_WORLD.equals(activeWorldName)) {
+            return null;
+        }
+
+        if (sourceWorldName.equals(activeWorldName)) {
+            return endWorldName();
+        }
+
+        if (sourceWorldName.equals(endWorldName())) {
+            return activeWorldName;
+        }
+
+        return null;
+    }
+
+    public boolean isRunWorld(String worldName) {
+        if (worldName == null) {
+            return false;
+        }
+
+        if (DEFAULT_WORLD.equals(activeWorldName)) {
+            return worldName.equals(DEFAULT_WORLD)
+                    || worldName.equals("the_nether")
+                    || worldName.equals("the_end");
+        }
+
+        return worldName.equals(activeWorldName)
+                || worldName.equals(netherWorldName())
+                || worldName.equals(endWorldName());
+    }
+
+    public String netherWorldName() {
+        return DEFAULT_WORLD.equals(activeWorldName)
+                ? "the_nether"
+                : activeWorldName + NETHER_SUFFIX;
+    }
+
+    public String endWorldName() {
+        return DEFAULT_WORLD.equals(activeWorldName)
+                ? "the_end"
+                : activeWorldName + END_SUFFIX;
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Consultas                                                             */
+    /* --------------------------------------------------------------------- */
+
+    public boolean isRestarting() {
+        return restarting;
+    }
+
+    public World getActiveWorld() {
+        return Bukkit.getWorld(activeWorldName);
+    }
+
+    public Location getActiveSpawn() {
+        World world = getActiveWorld();
+        return world == null ? null : world.getSpawnLocation();
+    }
+
+    public int getRound() {
+        return round;
+    }
+
+    public long getCurrentSeed() {
+        return currentSeed;
+    }
+
+    public String getActiveWorldName() {
+        return activeWorldName;
+    }
+
+    /** Inicia una nueva ronda manualmente (comando de administración). */
+    public void forceNewRound() {
+        if (restarting) {
+            return;
+        }
+        restarting = true;
+        generateNewWorld();
+    }
+}
