@@ -16,10 +16,12 @@ import org.bukkit.potion.PotionEffect;
 import org.bukkit.util.Vector;
 
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -67,7 +69,7 @@ public class GameManager {
     public void initialize() {
         plugin.saveDefaultConfig();
 
-        // 0 es un valor válido: lo deja así /run reset.
+        // 0 es un valor válido: lo deja así /run reset antes de generar la ronda 1.
         round = Math.max(0, plugin.getConfig().getInt(CFG_ROUND, 1));
         activeWorldName = plugin.getConfig().getString(CFG_WORLD, DEFAULT_WORLD);
         currentSeed = plugin.getConfig().getLong(CFG_SEED, 0L);
@@ -203,9 +205,9 @@ public class GameManager {
 
         newWorld.setSpawnLocation(spawn);
 
-        // Nether y End propios de esta run. Mismo seed, nombres únicos.
-        ensureRunDimensions(worldName, seed);
-
+        // El Nether y el End de esta ronda se crean bajo demanda al cruzar un
+        // portal (ver ensure*Dimension). Así el reinicio solo genera el
+        // overworld y no bloquea el servidor creando tres mundos de golpe.
         activeWorldName = worldName;
         currentSeed = newWorld.getSeed();
         round = newRound;
@@ -580,21 +582,23 @@ public class GameManager {
             return;
         }
 
-        try (var stream = Files.walk(path)) {
-            stream.sorted(Comparator.reverseOrder()).forEach(entry -> {
-                try {
-                    Files.deleteIfExists(entry);
-                } catch (IOException exception) {
-                    throw new RuntimeException(exception);
-                }
-            });
-        } catch (RuntimeException exception) {
-            Throwable cause = exception.getCause();
-            if (cause instanceof IOException ioException) {
-                throw ioException;
+        // walkFileTree borra sobre la marcha (sin bufferizar todas las rutas,
+        // que con mundos grandes puede suponer mucha memoria).
+        Files.walkFileTree(path, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes)
+                    throws IOException {
+                Files.deleteIfExists(file);
+                return FileVisitResult.CONTINUE;
             }
-            throw exception;
-        }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path directory, IOException exception)
+                    throws IOException {
+                Files.deleteIfExists(directory);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     /* --------------------------------------------------------------------- */
@@ -608,7 +612,10 @@ public class GameManager {
         plugin.saveConfig();
     }
 
-    /** /run reset: deja el contador en 0 y lo persiste. */
+    /**
+     * /run reset deja el contador en 0 para que el siguiente mundo sea la
+     * ronda 1 y lo persiste.
+     */
     public int resetRunCounter() {
         int previous = round;
 
@@ -728,7 +735,7 @@ public class GameManager {
         }
 
         if (sourceWorldName.equals(activeWorldName)) {
-            return netherWorldName();
+            return ensureNetherDimension();
         }
 
         if (sourceWorldName.equals(netherWorldName())) {
@@ -745,7 +752,7 @@ public class GameManager {
         }
 
         if (sourceWorldName.equals(activeWorldName)) {
-            return endWorldName();
+            return ensureEndDimension();
         }
 
         if (sourceWorldName.equals(endWorldName())) {
@@ -753,6 +760,33 @@ public class GameManager {
         }
 
         return null;
+    }
+
+    /** Crea (si hace falta) el Nether de la ronda activa. */
+    private String ensureNetherDimension() {
+        String name = netherWorldName();
+
+        if (Bukkit.getWorld(name) == null) {
+            createOrLoadWorld(name, currentSeed, World.Environment.NETHER);
+        }
+
+        return name;
+    }
+
+    /** Crea (si hace falta) el End de la ronda activa y su plataforma. */
+    private String ensureEndDimension() {
+        String name = endWorldName();
+        World end = Bukkit.getWorld(name);
+
+        if (end == null) {
+            end = createOrLoadWorld(name, currentSeed, World.Environment.THE_END);
+        }
+
+        if (end != null) {
+            prepareEndPlatform(end);
+        }
+
+        return name;
     }
 
     public boolean isRunWorld(String worldName) {
