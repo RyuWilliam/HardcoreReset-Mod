@@ -1,5 +1,11 @@
-# Retardo (en ticks) entre la muerte y la creación del nuevo mundo cuando la
-# cuenta atrás está desactivada (countdown-seconds: 0).
+# ---------------------------------------------------------------------------
+# Reinicio de RONDA (NO reinicia el servidor).
+# Este proceso se ejecuta al morir un jugador y también con /run reset, que
+# además limpia contadores, muertes y estadísticas y fuerza este mismo proceso.
+# ---------------------------------------------------------------------------
+
+# Retardo (en ticks) antes de generar el mundo nuevo cuando la cuenta atrás
+# está desactivada (countdown-seconds: 0).
 # 20 ticks = 1 segundo.
 restart-delay-ticks: 40
 
@@ -8,7 +14,8 @@ restart-delay-ticks: 40
 delete-old-worlds: true
 
 # Segundos de cuenta atrás (3, 2, 1) con título y sonido antes de generar el
-# mundo nuevo. 0 = sin cuenta atrás (usa restart-delay-ticks).
+# mundo nuevo. Se usa al morir y también en /run reset.
+# 0 = sin cuenta atrás (usa restart-delay-ticks).
 countdown-seconds: 3
 
 # Sonido global de la cuenta atrás (clave de sonido de Minecraft).
