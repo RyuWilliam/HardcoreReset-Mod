@@ -14,6 +14,11 @@ commands:
     description: Comandos de las runs
     usage: /run reset
     permission: runs.admin
+  muertes:
+    description: Muestra el contador de muertes por jugador
+    usage: /muertes [top|jugador]
+    aliases:
+      - deaths
 
 permissions:
   hardcorereset.admin:
