@@ -19,6 +19,15 @@ commands:
     usage: /muertes [top|jugador]
     aliases:
       - deaths
+  stats:
+    description: Muestra estadísticas completas de un jugador
+    usage: /stats [jugador]
+  ronda:
+    description: Muestra información de la ronda actual
+    usage: /ronda
+  rondas:
+    description: Muestra el historial de rondas terminadas
+    usage: /rondas
 
 permissions:
   hardcorereset.admin:

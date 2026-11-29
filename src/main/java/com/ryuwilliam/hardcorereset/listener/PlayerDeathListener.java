@@ -1,7 +1,10 @@
 package com.ryuwilliam.hardcorereset.listener;
 
 import com.ryuwilliam.hardcorereset.HardcoreReset;
+import com.ryuwilliam.hardcorereset.model.DeathInfo;
 
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
@@ -30,23 +33,25 @@ public class PlayerDeathListener implements Listener {
         }
 
         Player player = event.getEntity();
-        String playerName = player.getName();
-
-        int totalDeaths = plugin.getStatsManager().incrementDeaths(player);
-        plugin.getStatsManager().updateTabList(player);
-        String cause = describeCause(player);
-
         event.setDeathMessage(null);
 
-        plugin.getServer().broadcastMessage(
-                "§c" + playerName + " ha muerto §7(" + cause + ")§c."
+        Location location = player.getLocation();
+        EntityDamageEvent last = player.getLastDamageCause();
+
+        DeathInfo info = new DeathInfo(
+                player.getUniqueId(),
+                player.getName(),
+                last == null ? "UNKNOWN" : last.getCause().name(),
+                describeCause(player),
+                player.getKiller() == null ? null : player.getKiller().getName(),
+                dimensionLabel(player.getWorld()),
+                location.getBlockX(),
+                location.getBlockY(),
+                location.getBlockZ(),
+                System.currentTimeMillis()
         );
 
-        plugin.getServer().broadcastMessage(
-                "§7Muertes de " + playerName + ": §f" + totalDeaths
-        );
-
-        plugin.getGameManager().restartRound();
+        plugin.getGameManager().restartRound(info);
     }
 
     private String describeCause(Player player) {
@@ -125,5 +130,13 @@ public class PlayerDeathListener implements Listener {
         String custom = entity.getCustomName();
 
         return custom == null || custom.isBlank() ? type : custom;
+    }
+
+    private String dimensionLabel(World world) {
+        return switch (world.getEnvironment()) {
+            case NETHER -> "Nether";
+            case THE_END -> "End";
+            default -> "Overworld";
+        };
     }
 }

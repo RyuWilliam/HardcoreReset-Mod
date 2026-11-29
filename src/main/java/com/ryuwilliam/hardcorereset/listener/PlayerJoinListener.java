@@ -24,6 +24,15 @@ public class PlayerJoinListener implements Listener {
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
 
+        if (plugin.getConfig().getBoolean("show-deaths-in-join", true)) {
+            String base = event.getJoinMessage();
+            int deaths = plugin.getStatsManager().getDeaths(player.getUniqueId());
+
+            event.setJoinMessage(
+                    (base == null ? "" : base) + " §7(" + deaths + " muertes)"
+            );
+        }
+
         // Un tick después, cuando el jugador ya está completamente dentro.
         Bukkit.getScheduler().runTask(
                 plugin,

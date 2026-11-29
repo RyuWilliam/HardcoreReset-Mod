@@ -1,7 +1,25 @@
-# Retardo (en ticks) entre la muerte y la creación del nuevo mundo.
+# Retardo (en ticks) entre la muerte y la creación del nuevo mundo cuando la
+# cuenta atrás está desactivada (countdown-seconds: 0).
 # 20 ticks = 1 segundo.
 restart-delay-ticks: 40
 
 # Eliminar el mundo de la ronda anterior después de cambiar de ronda.
 # El mundo por defecto ("world") nunca se elimina.
 delete-old-worlds: true
+
+# Segundos de cuenta atrás (3, 2, 1) con título y sonido antes de generar el
+# mundo nuevo. 0 = sin cuenta atrás (usa restart-delay-ticks).
+countdown-seconds: 3
+
+# Sonido global de la cuenta atrás (clave de sonido de Minecraft).
+# Vacío ("") = sin sonido.
+death-sound: "entity.ender_dragon.growl"
+
+# Mostrar el número de muertes en el mensaje de conexión del jugador.
+show-deaths-in-join: true
+
+# Muertes guardadas en el historial de cada jugador.
+death-history-size: 10
+
+# Rondas guardadas en el historial global (/rondas).
+round-history-size: 50

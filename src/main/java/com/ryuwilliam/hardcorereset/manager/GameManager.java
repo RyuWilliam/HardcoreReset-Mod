@@ -1,6 +1,7 @@
 package com.ryuwilliam.hardcorereset.manager;
 
 import com.ryuwilliam.hardcorereset.HardcoreReset;
+import com.ryuwilliam.hardcorereset.model.DeathInfo;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -36,6 +37,8 @@ public class GameManager {
     private static final String CFG_SEED = "seed";
     private static final String CFG_DELETE_OLD = "delete-old-worlds";
     private static final String CFG_DELAY = "restart-delay-ticks";
+    private static final String CFG_COUNTDOWN = "countdown-seconds";
+    private static final String CFG_SOUND = "death-sound";
 
     private static final String DEFAULT_WORLD = "world";
     private static final String NETHER_SUFFIX = "_nether";
@@ -109,6 +112,9 @@ public class GameManager {
         // caigan en los mundos vanilla compartidos (the_nether / the_end).
         ensureRunDimensions(activeWorldName, currentSeed);
 
+        // Recupera el cronómetro de la ronda si el servidor se reinició a mitad.
+        plugin.getStatsManager().resumeRound(round, activeWorldName, currentSeed);
+
         plugin.getLogger().info(
                 "GameManager iniciado. Ronda: " + round
                         + " | Mundo: " + activeWorldName
@@ -120,17 +126,34 @@ public class GameManager {
     /* Fin de ronda                                                          */
     /* --------------------------------------------------------------------- */
 
-    public void restartRound() {
+    /**
+     * Cierra la ronda a causa de una muerte: registra estadísticas, anuncia el
+     * contexto de la muerte y lanza la cuenta atrás hacia el mundo nuevo.
+     */
+    public void restartRound(DeathInfo info) {
         if (restarting) {
             return;
         }
 
         restarting = true;
 
-        Bukkit.broadcastMessage("");
-        Bukkit.broadcastMessage("§c§l¡PARTIDA TERMINADA!");
-        Bukkit.broadcastMessage("§ePreparando una nueva ronda...");
-        Bukkit.broadcastMessage("");
+        StatsManager.RoundEndResult result = plugin.getStatsManager()
+                .recordRoundEnd(info, System.currentTimeMillis());
+
+        Player victim = Bukkit.getPlayer(info.victimId());
+
+        if (victim != null) {
+            plugin.getStatsManager().updateTabList(victim);
+            victim.sendTitle(
+                    "§c§lHas muerto",
+                    "§eTú acabaste la ronda",
+                    10,
+                    60,
+                    20
+            );
+        }
+
+        broadcastDeath(info, result);
 
         // Sacar a los muertos de la pantalla de muerte lo antes posible.
         Bukkit.getScheduler().runTask(plugin, () -> {
@@ -141,13 +164,81 @@ public class GameManager {
             }
         });
 
-        int delay = Math.max(1, plugin.getConfig().getInt(CFG_DELAY, 40));
+        startCountdownThenGenerate();
+    }
+
+    private void broadcastDeath(DeathInfo info, StatsManager.RoundEndResult result) {
+        Bukkit.broadcastMessage("");
+        Bukkit.broadcastMessage("§c§l¡PARTIDA TERMINADA!");
+        Bukkit.broadcastMessage(
+                "§c" + info.victimName() + " ha muerto §7(" + info.causeLabel() + ")§c."
+        );
+        Bukkit.broadcastMessage(
+                "§7Mundo: §f" + info.dimension()
+                        + " §7| Ubicación: §f"
+                        + info.x() + ", " + info.y() + ", " + info.z()
+        );
+        Bukkit.broadcastMessage(
+                "§7Muertes de " + info.victimName() + ": §f" + result.totalDeaths()
+        );
+        Bukkit.broadcastMessage(
+                "§7La ronda " + result.roundNumber() + " duró: §f"
+                        + StatsManager.formatDuration(result.durationMillis())
+        );
+
+        if (result.newRecord()) {
+            Bukkit.broadcastMessage(
+                    "§e§l¡Nuevo récord de supervivencia! §7("
+                            + StatsManager.formatDuration(result.bestMillis()) + ")"
+            );
+        }
+
+        Bukkit.broadcastMessage("§ePreparando una nueva ronda...");
+        Bukkit.broadcastMessage("");
+    }
+
+    private void startCountdownThenGenerate() {
+        int seconds = Math.max(0, plugin.getConfig().getInt(CFG_COUNTDOWN, 3));
+
+        if (seconds <= 0) {
+            int delay = Math.max(1, plugin.getConfig().getInt(CFG_DELAY, 40));
+            Bukkit.getScheduler().runTaskLater(plugin, this::generateNewWorld, delay);
+            return;
+        }
+
+        String sound = plugin.getConfig().getString(CFG_SOUND, "entity.ender_dragon.growl");
+
+        for (int i = seconds; i >= 1; i--) {
+            int remaining = i;
+            long delay = (long) (seconds - i) * 20L;
+
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                for (Player player : Bukkit.getOnlinePlayers()) {
+                    player.sendTitle(
+                            "§c§l" + remaining,
+                            "§eNueva ronda en...",
+                            0,
+                            25,
+                            5
+                    );
+                    playSound(player, sound);
+                }
+            }, delay);
+        }
 
         Bukkit.getScheduler().runTaskLater(
                 plugin,
                 this::generateNewWorld,
-                delay
+                (long) seconds * 20L
         );
+    }
+
+    private void playSound(Player player, String sound) {
+        if (sound == null || sound.isBlank()) {
+            return;
+        }
+
+        player.playSound(player.getLocation(), sound, 1f, 1f);
     }
 
     private void generateNewWorld() {
@@ -212,6 +303,9 @@ public class GameManager {
         currentSeed = newWorld.getSeed();
         round = newRound;
         saveState();
+
+        // Arranca el cronómetro de la nueva ronda y suma la ronda a cada uno.
+        plugin.getStatsManager().startRound(round, worldName, currentSeed);
 
         finishRoundTransition(worldName, previousWorldName, new HashSet<>(), 0);
     }
