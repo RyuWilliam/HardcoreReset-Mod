@@ -27,7 +27,10 @@ public class PlayerJoinListener implements Listener {
         // Un tick después, cuando el jugador ya está completamente dentro.
         Bukkit.getScheduler().runTask(
                 plugin,
-                () -> plugin.getGameManager().handleJoin(player)
+                () -> {
+                    plugin.getGameManager().handleJoin(player);
+                    plugin.getStatsManager().updateTabList(player);
+                }
         );
     }
 }

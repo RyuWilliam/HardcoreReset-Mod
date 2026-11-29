@@ -5,23 +5,31 @@ import com.ryuwilliam.hardcorereset.listener.PlayerJoinListener;
 import com.ryuwilliam.hardcorereset.listener.PlayerPortalListener;
 import com.ryuwilliam.hardcorereset.listener.PlayerRunListener;
 import com.ryuwilliam.hardcorereset.manager.GameManager;
+import com.ryuwilliam.hardcorereset.manager.StatsManager;
 
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 public final class HardcoreReset extends JavaPlugin {
 
     private GameManager gameManager;
+    private StatsManager statsManager;
 
     @Override
     public void onEnable() {
 
         gameManager = new GameManager(this);
         gameManager.initialize();
+
+        statsManager = new StatsManager(this);
+        statsManager.load();
 
         getServer().getPluginManager().registerEvents(
                 new PlayerDeathListener(this),
@@ -43,6 +51,8 @@ public final class HardcoreReset extends JavaPlugin {
                 this
         );
 
+        statsManager.updateTabListAll();
+
         getLogger().info(
                 "HardcoreReset habilitado correctamente."
         );
@@ -53,12 +63,20 @@ public final class HardcoreReset extends JavaPlugin {
         if (gameManager != null) {
             gameManager.saveState();
         }
+
+        if (statsManager != null) {
+            statsManager.save();
+        }
     }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (command.getName().equalsIgnoreCase("run")) {
             return handleRunCommand(sender, args);
+        }
+
+        if (command.getName().equalsIgnoreCase("muertes")) {
+            return handleMuertesCommand(sender, args);
         }
 
         if (!command.getName().equalsIgnoreCase("hcr")) {
@@ -100,15 +118,80 @@ public final class HardcoreReset extends JavaPlugin {
         }
 
         if (args.length == 1 && args[0].equalsIgnoreCase("reset")) {
-            int previous = gameManager.resetRunCounter();
+            if (gameManager.isRestarting()) {
+                sender.sendMessage("§cYa se está preparando una nueva ronda.");
+                return true;
+            }
+
+            int clearedDeaths = statsManager.clearDeaths();
+            statsManager.updateTabListAll();
+
             sender.sendMessage(
-                    "§aContador de runs reiniciado a §f0§a. §7(antes: " + previous + ")"
+                    "§aContador de muertes limpiado. §7(jugadores afectados: " + clearedDeaths + ")"
             );
+            sender.sendMessage("§aForzando una nueva ronda desde la §f1§a...");
+
+            gameManager.resetRunCounter();
+            gameManager.forceNewRound();
+
             return true;
         }
 
         sender.sendMessage("§eUso: §f/run reset");
         return true;
+    }
+
+    private boolean handleMuertesCommand(CommandSender sender, String[] args) {
+        if (args.length == 0) {
+            if (sender instanceof Player player) {
+                sender.sendMessage(
+                        "§eTus muertes: §f" + statsManager.getDeaths(player.getUniqueId())
+                );
+            } else {
+                showDeathTop(sender);
+            }
+
+            return true;
+        }
+
+        if (args[0].equalsIgnoreCase("top")) {
+            showDeathTop(sender);
+            return true;
+        }
+
+        UUID id = statsManager.findIdByName(args[0]);
+
+        if (id == null) {
+            sender.sendMessage("§cNo hay muertes registradas para '" + args[0] + "'.");
+            return true;
+        }
+
+        sender.sendMessage(
+                "§eMuertes de §f" + statsManager.getName(id) + "§e: §f"
+                        + statsManager.getDeaths(id)
+        );
+        return true;
+    }
+
+    private void showDeathTop(CommandSender sender) {
+        List<Map.Entry<UUID, Integer>> top = statsManager.getTop(10);
+
+        if (top.isEmpty()) {
+            sender.sendMessage("§eTodavía no hay muertes registradas.");
+            return;
+        }
+
+        sender.sendMessage("§e§lTop de muertes:");
+
+        int position = 1;
+
+        for (Map.Entry<UUID, Integer> entry : top) {
+            sender.sendMessage(
+                    "§7" + position + ". §f" + statsManager.getName(entry.getKey())
+                            + " §7- §f" + entry.getValue()
+            );
+            position++;
+        }
     }
 
     @Override
@@ -118,6 +201,14 @@ public final class HardcoreReset extends JavaPlugin {
             String alias,
             String[] args
     ) {
+        if (command.getName().equalsIgnoreCase("muertes")) {
+            if (args.length == 1 && "top".startsWith(args[0].toLowerCase())) {
+                return List.of("top");
+            }
+
+            return Collections.emptyList();
+        }
+
         if (!command.getName().equalsIgnoreCase("run")) {
             return Collections.emptyList();
         }
@@ -135,5 +226,9 @@ public final class HardcoreReset extends JavaPlugin {
 
     public GameManager getGameManager() {
         return gameManager;
+    }
+
+    public StatsManager getStatsManager() {
+        return statsManager;
     }
 }

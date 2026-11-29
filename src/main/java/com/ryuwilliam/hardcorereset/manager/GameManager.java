@@ -67,7 +67,7 @@ public class GameManager {
     public void initialize() {
         plugin.saveDefaultConfig();
 
-        // 0 es un valor válido: lo deja así /run reset.
+        // 0 es un valor válido: lo deja así /run reset antes de generar la ronda 1.
         round = Math.max(0, plugin.getConfig().getInt(CFG_ROUND, 1));
         activeWorldName = plugin.getConfig().getString(CFG_WORLD, DEFAULT_WORLD);
         currentSeed = plugin.getConfig().getLong(CFG_SEED, 0L);
@@ -608,7 +608,10 @@ public class GameManager {
         plugin.saveConfig();
     }
 
-    /** /run reset: deja el contador en 0 y lo persiste. */
+    /**
+     * /run reset deja el contador en 0 para que el siguiente mundo sea la
+     * ronda 1 y lo persiste.
+     */
     public int resetRunCounter() {
         int previous = round;
 
