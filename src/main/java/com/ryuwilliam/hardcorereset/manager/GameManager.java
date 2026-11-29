@@ -940,12 +940,32 @@ public class GameManager {
         return activeWorldName;
     }
 
-    /** Inicia una nueva ronda manualmente (comando de administración). */
+    /**
+     * Inicia una nueva ronda manualmente. Usa el mismo proceso que una muerte
+     * (anuncio + cuenta atrás + mundo nuevo), sin registrar víctima. No
+     * reinicia el servidor: solo la ronda.
+     */
     public void forceNewRound() {
         if (restarting) {
             return;
         }
+
         restarting = true;
-        generateNewWorld();
+
+        Bukkit.broadcastMessage("");
+        Bukkit.broadcastMessage("§c§lREINICIANDO RONDA");
+        Bukkit.broadcastMessage("§ePreparando una nueva ronda...");
+        Bukkit.broadcastMessage("");
+
+        // Sacar a los muertos de la pantalla de muerte lo antes posible.
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (player.isDead()) {
+                    player.spigot().respawn();
+                }
+            }
+        });
+
+        startCountdownThenGenerate();
     }
 }
