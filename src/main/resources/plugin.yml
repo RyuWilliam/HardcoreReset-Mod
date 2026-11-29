@@ -1,5 +1,5 @@
 name: HardcoreReset
-version: 1.3.0
+version: 1.4.0-SNAPSHOT
 main: com.ryuwilliam.hardcorereset.HardcoreReset
 api-version: '26.3'
 description: Global hardcore world reset system
