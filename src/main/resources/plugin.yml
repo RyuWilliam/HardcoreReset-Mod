@@ -1,5 +1,5 @@
 name: HardcoreReset
-version: 1.2.0
+version: 1.3.0
 main: com.ryuwilliam.hardcorereset.HardcoreReset
 api-version: '26.3'
 description: Global hardcore world reset system
@@ -14,6 +14,20 @@ commands:
     description: Comandos de las runs
     usage: /run reset
     permission: runs.admin
+  muertes:
+    description: Muestra el contador de muertes por jugador
+    usage: /muertes [top|jugador]
+    aliases:
+      - deaths
+  stats:
+    description: Muestra estadísticas completas de un jugador
+    usage: /stats [jugador]
+  ronda:
+    description: Muestra información de la ronda actual
+    usage: /ronda
+  rondas:
+    description: Muestra el historial de rondas terminadas
+    usage: /rondas
 
 permissions:
   hardcorereset.admin:

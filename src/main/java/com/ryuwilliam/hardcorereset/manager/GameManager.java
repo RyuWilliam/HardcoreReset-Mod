@@ -1,6 +1,7 @@
 package com.ryuwilliam.hardcorereset.manager;
 
 import com.ryuwilliam.hardcorereset.HardcoreReset;
+import com.ryuwilliam.hardcorereset.model.DeathInfo;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -16,10 +17,12 @@ import org.bukkit.potion.PotionEffect;
 import org.bukkit.util.Vector;
 
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -34,6 +37,8 @@ public class GameManager {
     private static final String CFG_SEED = "seed";
     private static final String CFG_DELETE_OLD = "delete-old-worlds";
     private static final String CFG_DELAY = "restart-delay-ticks";
+    private static final String CFG_COUNTDOWN = "countdown-seconds";
+    private static final String CFG_SOUND = "death-sound";
 
     private static final String DEFAULT_WORLD = "world";
     private static final String NETHER_SUFFIX = "_nether";
@@ -67,7 +72,7 @@ public class GameManager {
     public void initialize() {
         plugin.saveDefaultConfig();
 
-        // 0 es un valor válido: lo deja así /run reset.
+        // 0 es un valor válido: lo deja así /run reset antes de generar la ronda 1.
         round = Math.max(0, plugin.getConfig().getInt(CFG_ROUND, 1));
         activeWorldName = plugin.getConfig().getString(CFG_WORLD, DEFAULT_WORLD);
         currentSeed = plugin.getConfig().getLong(CFG_SEED, 0L);
@@ -107,6 +112,9 @@ public class GameManager {
         // caigan en los mundos vanilla compartidos (the_nether / the_end).
         ensureRunDimensions(activeWorldName, currentSeed);
 
+        // Recupera el cronómetro de la ronda si el servidor se reinició a mitad.
+        plugin.getStatsManager().resumeRound(round, activeWorldName, currentSeed);
+
         plugin.getLogger().info(
                 "GameManager iniciado. Ronda: " + round
                         + " | Mundo: " + activeWorldName
@@ -118,17 +126,34 @@ public class GameManager {
     /* Fin de ronda                                                          */
     /* --------------------------------------------------------------------- */
 
-    public void restartRound() {
+    /**
+     * Cierra la ronda a causa de una muerte: registra estadísticas, anuncia el
+     * contexto de la muerte y lanza la cuenta atrás hacia el mundo nuevo.
+     */
+    public void restartRound(DeathInfo info) {
         if (restarting) {
             return;
         }
 
         restarting = true;
 
-        Bukkit.broadcastMessage("");
-        Bukkit.broadcastMessage("§c§l¡PARTIDA TERMINADA!");
-        Bukkit.broadcastMessage("§ePreparando una nueva ronda...");
-        Bukkit.broadcastMessage("");
+        StatsManager.RoundEndResult result = plugin.getStatsManager()
+                .recordRoundEnd(info, System.currentTimeMillis());
+
+        Player victim = Bukkit.getPlayer(info.victimId());
+
+        if (victim != null) {
+            plugin.getStatsManager().updateTabList(victim);
+            victim.sendTitle(
+                    "§c§lHas muerto",
+                    "§eTú acabaste la ronda",
+                    10,
+                    60,
+                    20
+            );
+        }
+
+        broadcastDeath(info, result);
 
         // Sacar a los muertos de la pantalla de muerte lo antes posible.
         Bukkit.getScheduler().runTask(plugin, () -> {
@@ -139,13 +164,81 @@ public class GameManager {
             }
         });
 
-        int delay = Math.max(1, plugin.getConfig().getInt(CFG_DELAY, 40));
+        startCountdownThenGenerate();
+    }
+
+    private void broadcastDeath(DeathInfo info, StatsManager.RoundEndResult result) {
+        Bukkit.broadcastMessage("");
+        Bukkit.broadcastMessage("§c§l¡PARTIDA TERMINADA!");
+        Bukkit.broadcastMessage(
+                "§c" + info.victimName() + " ha muerto §7(" + info.causeLabel() + ")§c."
+        );
+        Bukkit.broadcastMessage(
+                "§7Mundo: §f" + info.dimension()
+                        + " §7| Ubicación: §f"
+                        + info.x() + ", " + info.y() + ", " + info.z()
+        );
+        Bukkit.broadcastMessage(
+                "§7Muertes de " + info.victimName() + ": §f" + result.totalDeaths()
+        );
+        Bukkit.broadcastMessage(
+                "§7La ronda " + result.roundNumber() + " duró: §f"
+                        + StatsManager.formatDuration(result.durationMillis())
+        );
+
+        if (result.newRecord()) {
+            Bukkit.broadcastMessage(
+                    "§e§l¡Nuevo récord de supervivencia! §7("
+                            + StatsManager.formatDuration(result.bestMillis()) + ")"
+            );
+        }
+
+        Bukkit.broadcastMessage("§ePreparando una nueva ronda...");
+        Bukkit.broadcastMessage("");
+    }
+
+    private void startCountdownThenGenerate() {
+        int seconds = Math.max(0, plugin.getConfig().getInt(CFG_COUNTDOWN, 3));
+
+        if (seconds <= 0) {
+            int delay = Math.max(1, plugin.getConfig().getInt(CFG_DELAY, 40));
+            Bukkit.getScheduler().runTaskLater(plugin, this::generateNewWorld, delay);
+            return;
+        }
+
+        String sound = plugin.getConfig().getString(CFG_SOUND, "entity.ender_dragon.growl");
+
+        for (int i = seconds; i >= 1; i--) {
+            int remaining = i;
+            long delay = (long) (seconds - i) * 20L;
+
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                for (Player player : Bukkit.getOnlinePlayers()) {
+                    player.sendTitle(
+                            "§c§l" + remaining,
+                            "§eNueva ronda en...",
+                            0,
+                            25,
+                            5
+                    );
+                    playSound(player, sound);
+                }
+            }, delay);
+        }
 
         Bukkit.getScheduler().runTaskLater(
                 plugin,
                 this::generateNewWorld,
-                delay
+                (long) seconds * 20L
         );
+    }
+
+    private void playSound(Player player, String sound) {
+        if (sound == null || sound.isBlank()) {
+            return;
+        }
+
+        player.playSound(player.getLocation(), sound, 1f, 1f);
     }
 
     private void generateNewWorld() {
@@ -203,13 +296,16 @@ public class GameManager {
 
         newWorld.setSpawnLocation(spawn);
 
-        // Nether y End propios de esta run. Mismo seed, nombres únicos.
-        ensureRunDimensions(worldName, seed);
-
+        // El Nether y el End de esta ronda se crean bajo demanda al cruzar un
+        // portal (ver ensure*Dimension). Así el reinicio solo genera el
+        // overworld y no bloquea el servidor creando tres mundos de golpe.
         activeWorldName = worldName;
         currentSeed = newWorld.getSeed();
         round = newRound;
         saveState();
+
+        // Arranca el cronómetro de la nueva ronda y suma la ronda a cada uno.
+        plugin.getStatsManager().startRound(round, worldName, currentSeed);
 
         finishRoundTransition(worldName, previousWorldName, new HashSet<>(), 0);
     }
@@ -580,21 +676,23 @@ public class GameManager {
             return;
         }
 
-        try (var stream = Files.walk(path)) {
-            stream.sorted(Comparator.reverseOrder()).forEach(entry -> {
-                try {
-                    Files.deleteIfExists(entry);
-                } catch (IOException exception) {
-                    throw new RuntimeException(exception);
-                }
-            });
-        } catch (RuntimeException exception) {
-            Throwable cause = exception.getCause();
-            if (cause instanceof IOException ioException) {
-                throw ioException;
+        // walkFileTree borra sobre la marcha (sin bufferizar todas las rutas,
+        // que con mundos grandes puede suponer mucha memoria).
+        Files.walkFileTree(path, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes)
+                    throws IOException {
+                Files.deleteIfExists(file);
+                return FileVisitResult.CONTINUE;
             }
-            throw exception;
-        }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path directory, IOException exception)
+                    throws IOException {
+                Files.deleteIfExists(directory);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     /* --------------------------------------------------------------------- */
@@ -608,7 +706,10 @@ public class GameManager {
         plugin.saveConfig();
     }
 
-    /** /run reset: deja el contador en 0 y lo persiste. */
+    /**
+     * /run reset deja el contador en 0 para que el siguiente mundo sea la
+     * ronda 1 y lo persiste.
+     */
     public int resetRunCounter() {
         int previous = round;
 
@@ -728,7 +829,7 @@ public class GameManager {
         }
 
         if (sourceWorldName.equals(activeWorldName)) {
-            return netherWorldName();
+            return ensureNetherDimension();
         }
 
         if (sourceWorldName.equals(netherWorldName())) {
@@ -745,7 +846,7 @@ public class GameManager {
         }
 
         if (sourceWorldName.equals(activeWorldName)) {
-            return endWorldName();
+            return ensureEndDimension();
         }
 
         if (sourceWorldName.equals(endWorldName())) {
@@ -753,6 +854,33 @@ public class GameManager {
         }
 
         return null;
+    }
+
+    /** Crea (si hace falta) el Nether de la ronda activa. */
+    private String ensureNetherDimension() {
+        String name = netherWorldName();
+
+        if (Bukkit.getWorld(name) == null) {
+            createOrLoadWorld(name, currentSeed, World.Environment.NETHER);
+        }
+
+        return name;
+    }
+
+    /** Crea (si hace falta) el End de la ronda activa y su plataforma. */
+    private String ensureEndDimension() {
+        String name = endWorldName();
+        World end = Bukkit.getWorld(name);
+
+        if (end == null) {
+            end = createOrLoadWorld(name, currentSeed, World.Environment.THE_END);
+        }
+
+        if (end != null) {
+            prepareEndPlatform(end);
+        }
+
+        return name;
     }
 
     public boolean isRunWorld(String worldName) {
