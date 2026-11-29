@@ -12,6 +12,7 @@ import com.ryuwilliam.hardcorereset.model.RoundRecord;
 
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.Configuration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -30,6 +31,7 @@ public final class HardcoreReset extends JavaPlugin {
     public void onEnable() {
 
         saveDefaultConfig();
+        applyConfigDefaults();
 
         statsManager = new StatsManager(this);
         statsManager.load();
@@ -387,5 +389,35 @@ public final class HardcoreReset extends JavaPlugin {
 
     public StatsManager getStatsManager() {
         return statsManager;
+    }
+
+    /**
+     * Añade al config.yml las claves nuevas que falten sin sobrescribir las
+     * que el servidor ya tenga configuradas.
+     */
+    private void applyConfigDefaults() {
+        Configuration config = getConfig();
+        boolean changed = false;
+
+        changed |= ensure(config, "restart-delay-ticks", 40);
+        changed |= ensure(config, "delete-old-worlds", true);
+        changed |= ensure(config, "countdown-seconds", 3);
+        changed |= ensure(config, "death-sound", "entity.ender_dragon.growl");
+        changed |= ensure(config, "show-deaths-in-join", true);
+        changed |= ensure(config, "death-history-size", 10);
+        changed |= ensure(config, "round-history-size", 50);
+
+        if (changed) {
+            saveConfig();
+        }
+    }
+
+    private static boolean ensure(Configuration config, String key, Object defaultValue) {
+        if (config.contains(key)) {
+            return false;
+        }
+
+        config.set(key, defaultValue);
+        return true;
     }
 }
