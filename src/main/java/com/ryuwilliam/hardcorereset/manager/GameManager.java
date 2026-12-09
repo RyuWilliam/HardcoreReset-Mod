@@ -28,6 +28,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class GameManager {
@@ -39,10 +40,14 @@ public class GameManager {
     private static final String CFG_DELAY = "restart-delay-ticks";
     private static final String CFG_COUNTDOWN = "countdown-seconds";
     private static final String CFG_SOUND = "death-sound";
+    private static final String CFG_HARDCORE = "hardcore";
+
+    private static final double FULL_HEALTH = 20.0;
 
     private static final String DEFAULT_WORLD = "world";
     private static final String NETHER_SUFFIX = "_nether";
     private static final String END_SUFFIX = "_the_end";
+    private static final String RUN_ID_NAMESPACE = "hardcorereset";
 
     // Punto de llegada vanilla al End (plataforma de obsidiana).
     private static final int END_PLATFORM_X = 100;
@@ -55,6 +60,11 @@ public class GameManager {
     private boolean restarting = false;
     private int round = 1;
     private long currentSeed;
+    private boolean hardcore = false;
+
+    // Jugadores que están en pleno respawn forzado de una muerte hardcore.
+    // finishRoundTransition lo consulta para no competir con ese respawn.
+    private final Set<UUID> hardcoreRespawns = ConcurrentHashMap.newKeySet();
 
     // Guardamos SOLO el nombre del mundo. Nunca un World ni una Location entre
     // runs: los resolvemos con Bukkit.getWorld(...) cada vez que hacen falta.
@@ -62,7 +72,7 @@ public class GameManager {
 
     public GameManager(HardcoreReset plugin) {
         this.plugin = plugin;
-        this.runIdKey = new NamespacedKey(plugin, "run-id");
+        this.runIdKey = new NamespacedKey(RUN_ID_NAMESPACE, "run-id");
     }
 
     /* --------------------------------------------------------------------- */
@@ -76,6 +86,7 @@ public class GameManager {
         round = Math.max(0, plugin.getConfig().getInt(CFG_ROUND, 1));
         activeWorldName = plugin.getConfig().getString(CFG_WORLD, DEFAULT_WORLD);
         currentSeed = plugin.getConfig().getLong(CFG_SEED, 0L);
+        hardcore = plugin.getConfig().getBoolean(CFG_HARDCORE, false);
 
         if (activeWorldName == null || activeWorldName.isBlank()) {
             activeWorldName = DEFAULT_WORLD;
@@ -106,6 +117,7 @@ public class GameManager {
         }
 
         currentSeed = active.getSeed();
+        applyHardcore(active);
         saveState();
 
         // Crea/carga el Nether y el End de esta run para que los portales no
@@ -119,6 +131,7 @@ public class GameManager {
                 "GameManager iniciado. Ronda: " + round
                         + " | Mundo: " + activeWorldName
                         + " | Seed: " + currentSeed
+                        + " | Hardcore: " + hardcore
         );
     }
 
@@ -132,10 +145,19 @@ public class GameManager {
      */
     public void restartRound(DeathInfo info) {
         if (restarting) {
+            plugin.getLogger().info(
+                    "Muerte de " + info.victimName()
+                            + " ignorada: ya hay una transición de ronda en curso."
+            );
             return;
         }
 
         restarting = true;
+
+        plugin.getLogger().info(
+                "Transición de ronda iniciada por la muerte de " + info.victimName()
+                        + " (" + info.causeLabel() + ") en " + info.dimension() + "."
+        );
 
         StatsManager.RoundEndResult result = plugin.getStatsManager()
                 .recordRoundEnd(info, System.currentTimeMillis());
@@ -246,6 +268,11 @@ public class GameManager {
 
         String previousWorldName = activeWorldName;
 
+        plugin.getLogger().info(
+                "Generando mundo para la ronda " + newRound
+                        + " (hardcore=" + hardcore + ")."
+        );
+
         long seed;
         String worldName;
 
@@ -295,6 +322,12 @@ public class GameManager {
         Location spawn = findSpawn(newWorld);
 
         newWorld.setSpawnLocation(spawn);
+        applyHardcore(newWorld);
+
+        plugin.getLogger().info(
+                "Mundo de la ronda " + newRound + " creado: " + worldName
+                        + " (seed=" + seed + ", hardcore=" + hardcore + ")."
+        );
 
         // El Nether y el End de esta ronda se crean bajo demanda al cruzar un
         // portal (ver ensure*Dimension). Así el reinicio solo genera el
@@ -341,6 +374,15 @@ public class GameManager {
             }
 
             if (player.isDead()) {
+                if (hardcoreRespawns.contains(player.getUniqueId())) {
+                    plugin.getLogger().info(
+                            "Jugador " + player.getName()
+                                    + " pendiente de respawn hardcore; se reintenta en el siguiente tick."
+                    );
+                    pending = true;
+                    continue;
+                }
+
                 player.spigot().respawn();
                 pending = true;
                 continue;
@@ -348,6 +390,11 @@ public class GameManager {
 
             movePlayerToRound(player);
             processed.add(player.getUniqueId());
+
+            plugin.getLogger().info(
+                    "Jugador " + player.getName() + " movido a la ronda " + round
+                            + " (" + newWorldName + ", intento " + attempt + ")."
+            );
         }
 
         if (pending && attempt < 20) {
@@ -374,6 +421,11 @@ public class GameManager {
             }
             movePlayerToRound(player);
             processed.add(player.getUniqueId());
+
+            plugin.getLogger().info(
+                    "Jugador " + player.getName() + " movido a la ronda " + round
+                            + " (" + newWorldName + ", intento final)."
+            );
         }
 
         Bukkit.broadcastMessage("§a¡Nueva ronda iniciada! §7(Ronda " + round + ")");
@@ -381,6 +433,7 @@ public class GameManager {
         plugin.getLogger().info(
                 "Ronda " + round + " iniciada. Mundo: " + newWorldName
                         + " | Seed: " + currentSeed
+                        + " | Jugadores movidos: " + processed.size()
         );
 
         restarting = false;
@@ -388,14 +441,21 @@ public class GameManager {
         scheduleOldWorldCleanup(previousWorldName);
     }
 
-    private void movePlayerToRound(Player player) {
+    void movePlayerToRound(Player player) {
         Location spawn = getActiveSpawn();
 
         if (spawn == null) {
+            plugin.getLogger().warning(
+                    "No hay spawn activo; no se puede mover a " + player.getName() + "."
+            );
             return;
         }
 
         resetPlayer(player);
+
+        // Un jugador que venía de espectador (muerte hardcore) vuelve limpio.
+        player.setGameMode(GameMode.SURVIVAL);
+        player.setHealth(Math.min(FULL_HEALTH, player.getMaxHealth()));
 
         // Limpia cama/ancla de la run anterior y fuerza el spawn de la nueva.
         player.setRespawnLocation(null, true);
@@ -408,6 +468,9 @@ public class GameManager {
 
         // A partir de aquí este jugador pertenece a la run actual.
         setStoredRunId(player, round);
+        hardcoreRespawns.remove(player.getUniqueId());
+
+        schedulePostTransitionCleanup(player);
 
         player.sendTitle(
                 "§a§lRONDA " + round,
@@ -418,11 +481,48 @@ public class GameManager {
         );
     }
 
+    /**
+     * Despierta al jugador y cierra cualquier contenedor abierto. Sin esto,
+     * dormir puede bloquear el teleport entre mundos y el cursor de un cofre
+     * puede sobrevivir al reset y duplicar el ítem.
+     */
+    private void wakeAndCloseContainers(Player player) {
+        if (player.isSleeping()) {
+            plugin.getLogger().info(
+                    "Despertando a " + player.getName()
+                            + " para moverlo a la nueva ronda (estaba dormido)."
+            );
+            player.wakeup(false);
+        }
+
+        player.closeInventory();
+        player.setItemOnCursor(null);
+    }
+
+    /**
+     * Limpieza defensiva: si una transacción de cofre llega en el mismo tick
+     * del cambio de mundo, se descarta un tick después.
+     */
+    private void schedulePostTransitionCleanup(Player player) {
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!player.isOnline()) {
+                return;
+            }
+
+            player.closeInventory();
+            player.setItemOnCursor(null);
+            player.getInventory().clear();
+            player.getInventory().setItemInOffHand(null);
+        });
+    }
+
     /* --------------------------------------------------------------------- */
     /* Reset de jugador                                                      */
     /* --------------------------------------------------------------------- */
 
     private void resetPlayer(Player player) {
+        wakeAndCloseContainers(player);
+
         player.getInventory().clear();
         player.getInventory().setItemInOffHand(null);
         player.getEnderChest().clear();
@@ -432,7 +532,7 @@ public class GameManager {
         player.setTotalExperience(0);
 
         player.resetMaxHealth();
-        player.setHealth(player.getMaxHealth());
+        player.setHealth(Math.min(FULL_HEALTH, player.getMaxHealth()));
         player.setFoodLevel(20);
         player.setSaturation(5f);
         player.setExhaustion(0f);
@@ -479,6 +579,7 @@ public class GameManager {
     private World createOrLoadWorld(String name, long seed, World.Environment environment) {
         World existing = Bukkit.getWorld(name);
         if (existing != null) {
+            applyHardcore(existing);
             return existing;
         }
 
@@ -499,7 +600,26 @@ public class GameManager {
             );
         }
 
+        applyHardcore(world);
+
         return world;
+    }
+
+    /**
+     * Aplica el flag hardcore configurado al mundo. Se usa tanto en el mundo de
+     * la ronda como en sus dimensiones Nether/End.
+     */
+    private void applyHardcore(World world) {
+        if (world == null || world.isHardcore() == hardcore) {
+            return;
+        }
+
+        world.setHardcore(hardcore);
+
+        plugin.getLogger().info(
+                "Hardcore " + (hardcore ? "activado" : "desactivado")
+                        + " en el mundo '" + world.getName() + "'."
+        );
     }
 
     /**
@@ -703,6 +823,7 @@ public class GameManager {
         plugin.getConfig().set(CFG_ROUND, round);
         plugin.getConfig().set(CFG_WORLD, activeWorldName);
         plugin.getConfig().set(CFG_SEED, currentSeed);
+        plugin.getConfig().set(CFG_HARDCORE, hardcore);
         plugin.saveConfig();
     }
 
@@ -859,10 +980,13 @@ public class GameManager {
     /** Crea (si hace falta) el Nether de la ronda activa. */
     private String ensureNetherDimension() {
         String name = netherWorldName();
+        World nether = Bukkit.getWorld(name);
 
-        if (Bukkit.getWorld(name) == null) {
-            createOrLoadWorld(name, currentSeed, World.Environment.NETHER);
+        if (nether == null) {
+            nether = createOrLoadWorld(name, currentSeed, World.Environment.NETHER);
         }
+
+        applyHardcore(nether);
 
         return name;
     }
@@ -877,6 +1001,7 @@ public class GameManager {
         }
 
         if (end != null) {
+            applyHardcore(end);
             prepareEndPlatform(end);
         }
 
@@ -917,6 +1042,25 @@ public class GameManager {
 
     public boolean isRestarting() {
         return restarting;
+    }
+
+    public boolean isHardcore() {
+        return hardcore;
+    }
+
+    /** Indica si el mundo indicado (o el modo configurado) es hardcore. */
+    public boolean isHardcoreWorld(World world) {
+        return hardcore || (world != null && world.isHardcore());
+    }
+
+    /**
+     * Registra un jugador que el listener va a respawnear por una muerte
+     * hardcore, para que finishRoundTransition no compita con ese respawn.
+     */
+    public void markHardcoreRespawn(UUID playerId) {
+        if (playerId != null) {
+            hardcoreRespawns.add(playerId);
+        }
     }
 
     public World getActiveWorld() {
