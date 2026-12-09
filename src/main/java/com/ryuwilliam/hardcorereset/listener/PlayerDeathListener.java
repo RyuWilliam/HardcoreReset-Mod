@@ -3,6 +3,8 @@ package com.ryuwilliam.hardcorereset.listener;
 import com.ryuwilliam.hardcorereset.HardcoreReset;
 import com.ryuwilliam.hardcorereset.model.DeathInfo;
 
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
@@ -25,15 +27,24 @@ public class PlayerDeathListener implements Listener {
 
     @EventHandler
     public void onPlayerDeath(PlayerDeathEvent event) {
+        Player player = event.getEntity();
+        boolean hardcore = plugin.getGameManager().isHardcoreWorld(player.getWorld());
+
+        event.setDeathMessage(null);
+
+        if (hardcore) {
+            event.setKeepInventory(false);
+        }
 
         if (plugin.getGameManager().isRestarting()) {
             // Ya se está preparando la siguiente ronda: no encadenar otra.
-            event.setDeathMessage(null);
+            // En hardcore hay que sacar igualmente al jugador de la pantalla
+            // de Game Over para que la transición no lo deje atrapado.
+            if (hardcore) {
+                prepareHardcoreDeath(player);
+            }
             return;
         }
-
-        Player player = event.getEntity();
-        event.setDeathMessage(null);
 
         Location location = player.getLocation();
         EntityDamageEvent last = player.getLastDamageCause();
@@ -51,7 +62,28 @@ public class PlayerDeathListener implements Listener {
                 System.currentTimeMillis()
         );
 
+        if (hardcore) {
+            prepareHardcoreDeath(player);
+        }
+
         plugin.getGameManager().restartRound(info);
+    }
+
+    /**
+     * En hardcore Bukkit deja al jugador como espectador sin respawn. Lo
+     * marcamos, lo pasamos a espectador y forzamos el respawn un tick después
+     * para que no quede atrapado en la pantalla de Game Over.
+     */
+    private void prepareHardcoreDeath(Player player) {
+        plugin.getGameManager().markHardcoreRespawn(player.getUniqueId());
+
+        player.setGameMode(GameMode.SPECTATOR);
+
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (player.isOnline() && player.isDead()) {
+                player.spigot().respawn();
+            }
+        }, 1L);
     }
 
     private String describeCause(Player player) {
