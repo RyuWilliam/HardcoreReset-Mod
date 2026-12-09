@@ -4,6 +4,12 @@
 # además limpia contadores, muertes y estadísticas y fuerza este mismo proceso.
 # ---------------------------------------------------------------------------
 
+# Modo hardcore gestionado por el plugin.
+# true  = el plugin marca como hardcore el mundo de la ronda (y su Nether/End).
+# false = comportamiento clásico (server.properties puede seguir en hardcore=false).
+# El plugin gestiona igualmente las rondas en ambos casos.
+hardcore: false
+
 # Retardo (en ticks) antes de generar el mundo nuevo cuando la cuenta atrás
 # está desactivada (countdown-seconds: 0).
 # 20 ticks = 1 segundo.

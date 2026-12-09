@@ -402,6 +402,7 @@ public final class HardcoreReset extends JavaPlugin {
         changed |= ensure(config, "restart-delay-ticks", 40);
         changed |= ensure(config, "delete-old-worlds", true);
         changed |= ensure(config, "countdown-seconds", 3);
+        changed |= ensure(config, "hardcore", false);
         changed |= ensure(config, "death-sound", "entity.ender_dragon.growl");
         changed |= ensure(config, "show-deaths-in-join", true);
         changed |= ensure(config, "death-history-size", 10);
