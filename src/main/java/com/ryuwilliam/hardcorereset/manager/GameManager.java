@@ -470,6 +470,8 @@ public class GameManager {
         setStoredRunId(player, round);
         hardcoreRespawns.remove(player.getUniqueId());
 
+        schedulePostTransitionCleanup(player);
+
         player.sendTitle(
                 "§a§lRONDA " + round,
                 "§e¡Una nueva aventura comienza!",
@@ -479,11 +481,48 @@ public class GameManager {
         );
     }
 
+    /**
+     * Despierta al jugador y cierra cualquier contenedor abierto. Sin esto,
+     * dormir puede bloquear el teleport entre mundos y el cursor de un cofre
+     * puede sobrevivir al reset y duplicar el ítem.
+     */
+    private void wakeAndCloseContainers(Player player) {
+        if (player.isSleeping()) {
+            plugin.getLogger().info(
+                    "Despertando a " + player.getName()
+                            + " para moverlo a la nueva ronda (estaba dormido)."
+            );
+            player.wakeup(false);
+        }
+
+        player.closeInventory();
+        player.setItemOnCursor(null);
+    }
+
+    /**
+     * Limpieza defensiva: si una transacción de cofre llega en el mismo tick
+     * del cambio de mundo, se descarta un tick después.
+     */
+    private void schedulePostTransitionCleanup(Player player) {
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (!player.isOnline()) {
+                return;
+            }
+
+            player.closeInventory();
+            player.setItemOnCursor(null);
+            player.getInventory().clear();
+            player.getInventory().setItemInOffHand(null);
+        });
+    }
+
     /* --------------------------------------------------------------------- */
     /* Reset de jugador                                                      */
     /* --------------------------------------------------------------------- */
 
     private void resetPlayer(Player player) {
+        wakeAndCloseContainers(player);
+
         player.getInventory().clear();
         player.getInventory().setItemInOffHand(null);
         player.getEnderChest().clear();

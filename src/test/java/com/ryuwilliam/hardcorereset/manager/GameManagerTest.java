@@ -17,6 +17,7 @@ import org.bukkit.scheduler.BukkitScheduler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.util.Collections;
@@ -27,6 +28,7 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
@@ -39,6 +41,7 @@ class GameManagerTest {
 
     private HardcoreReset plugin;
     private StatsManager statsManager;
+    private BukkitScheduler scheduler;
     private MockedStatic<Bukkit> bukkit;
 
     @BeforeEach
@@ -58,6 +61,7 @@ class GameManagerTest {
         bukkit = mockStatic(Bukkit.class);
 
         BukkitScheduler scheduler = mock(BukkitScheduler.class);
+        this.scheduler = scheduler;
         when(Bukkit.getScheduler()).thenReturn(scheduler);
         when(Bukkit.getOnlinePlayers())
                 .thenAnswer(invocation -> Collections.<Player>emptyList());
@@ -125,6 +129,48 @@ class GameManagerTest {
         verify(player.getInventory()).clear();
         verify(player.getEnderChest()).clear();
         verify(player).removePotionEffect(null);
+        verify(player).closeInventory();
+        verify(player).setItemOnCursor(null);
+    }
+
+    @Test
+    void movePlayerToRoundWakesSleepingPlayer() {
+        World world = mock(World.class);
+        Location spawn = new Location(world, 0, 64, 0);
+
+        when(Bukkit.getWorld("world")).thenReturn(world);
+        when(world.getSpawnLocation()).thenReturn(spawn);
+
+        Player player = mockPlayer();
+        when(player.isSleeping()).thenReturn(true);
+
+        new GameManager(plugin).movePlayerToRound(player);
+
+        verify(player).wakeup(false);
+        verify(player).closeInventory();
+        verify(player).setItemOnCursor(null);
+    }
+
+    @Test
+    void postTransitionCleanupDiscardsLateContainerTransaction() {
+        World world = mock(World.class);
+        Location spawn = new Location(world, 0, 64, 0);
+
+        when(Bukkit.getWorld("world")).thenReturn(world);
+        when(world.getSpawnLocation()).thenReturn(spawn);
+
+        Player player = mockPlayer();
+
+        new GameManager(plugin).movePlayerToRound(player);
+
+        ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).runTask(eq(plugin), task.capture());
+
+        task.getValue().run();
+
+        verify(player.getInventory(), times(2)).clear();
+        verify(player, times(2)).closeInventory();
+        verify(player, times(2)).setItemOnCursor(null);
     }
 
     private Player mockPlayer() {
@@ -139,6 +185,7 @@ class GameManagerTest {
 
         when(player.getUniqueId()).thenReturn(UUID.randomUUID());
         when(player.getName()).thenReturn("Tester");
+        when(player.isOnline()).thenReturn(true);
         when(player.getInventory()).thenReturn(inventory);
         when(player.getEnderChest()).thenReturn(enderChest);
         when(player.getPersistentDataContainer()).thenReturn(container);
