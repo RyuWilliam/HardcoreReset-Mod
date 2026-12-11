@@ -106,6 +106,16 @@ public final class HardcoreReset extends JavaPlugin {
             return handleRondasCommand(sender);
         }
 
+        if (command.getName().equalsIgnoreCase("desconect")) {
+            if (!(sender instanceof Player player)) {
+                sender.sendMessage("§eEste comando solo lo puede usar un jugador.");
+                return true;
+            }
+
+            gameManager.requestLegalDisconnect(player);
+            return true;
+        }
+
         if (!command.getName().equalsIgnoreCase("hcr")) {
             return false;
         }
