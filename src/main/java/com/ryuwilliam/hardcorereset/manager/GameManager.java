@@ -9,6 +9,9 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
+import org.bukkit.boss.BarColor;
+import org.bukkit.boss.BarStyle;
+import org.bukkit.boss.BossBar;
 import org.bukkit.advancement.Advancement;
 import org.bukkit.advancement.AdvancementProgress;
 import org.bukkit.entity.Player;
@@ -28,6 +31,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -43,6 +47,7 @@ public class GameManager {
     private static final String CFG_COUNTDOWN = "countdown-seconds";
     private static final String CFG_SOUND = "death-sound";
     private static final String CFG_HARDCORE = "hardcore";
+    private static final String CFG_LOGOUT_DEATH = "logout-death-seconds";
 
     private static final double FULL_HEALTH = 20.0;
 
@@ -71,6 +76,19 @@ public class GameManager {
     // Jugadores que están en pleno respawn forzado de una muerte hardcore.
     // finishRoundTransition lo consulta para no competir con ese respawn.
     private final Set<UUID> hardcoreRespawns = ConcurrentHashMap.newKeySet();
+
+    // Desconexiones durante la ronda: si no vuelven antes del límite, mueren.
+    private final Map<UUID, PendingLogout> logoutDeaths = new ConcurrentHashMap<>();
+
+    private record PendingLogout(
+            BukkitTask task,
+            int round,
+            DeathInfo info,
+            BossBar bar,
+            long deadlineMillis,
+            long totalMillis
+    ) {
+    }
 
     // Guardamos SOLO el nombre del mundo. Nunca un World ni una Location entre
     // runs: los resolvemos con Bukkit.getWorld(...) cada vez que hacen falta.
@@ -154,6 +172,8 @@ public class GameManager {
      * contexto de la muerte y lanza la cuenta atrás hacia el mundo nuevo.
      */
     public void restartRound(DeathInfo info) {
+        cancelAllLogoutDeaths();
+
         if (restarting) {
             plugin.getLogger().info(
                     "Muerte de " + info.victimName()
@@ -197,6 +217,176 @@ public class GameManager {
         });
 
         startCountdownThenGenerate();
+    }
+
+    /**
+     * Gestiona la desconexión de un jugador durante la ronda. Se le da un
+     * margen para volver; si no vuelve, la desconexión cuenta como muerte.
+     */
+    public void handleQuit(Player player) {
+        int seconds = plugin.getConfig().getInt(CFG_LOGOUT_DEATH, 120);
+
+        if (seconds <= 0
+                || !plugin.isEnabled()
+                || restarting
+                || round <= 0
+                || player.isDead()
+                || !isRunWorld(player.getWorld().getName())) {
+            return;
+        }
+
+        UUID playerId = player.getUniqueId();
+        Location location = player.getLocation();
+
+        DeathInfo info = new DeathInfo(
+                playerId,
+                player.getName(),
+                "DISCONNECT",
+                "se desconectó",
+                null,
+                dimensionLabel(player.getWorld()),
+                location.getBlockX(),
+                location.getBlockY(),
+                location.getBlockZ(),
+                System.currentTimeMillis()
+        );
+
+        cancelLogoutDeath(playerId, false);
+
+        long totalMillis = seconds * 1000L;
+        long deadline = System.currentTimeMillis() + totalMillis;
+
+        BossBar bar = Bukkit.createBossBar(
+                logoutBarTitle(player.getName(), seconds),
+                BarColor.RED,
+                BarStyle.SOLID
+        );
+        bar.setProgress(1.0);
+        addBarToOnlinePlayers(bar);
+
+        BukkitTask task = Bukkit.getScheduler().runTaskTimer(
+                plugin,
+                () -> tickLogoutDeath(playerId),
+                20L,
+                20L
+        );
+
+        logoutDeaths.put(
+                playerId,
+                new PendingLogout(task, round, info, bar, deadline, totalMillis)
+        );
+
+        plugin.getLogger().info(
+                "Desconexión de " + player.getName() + " durante la ronda " + round
+                        + "; si no vuelve en " + seconds + "s, contará como muerte."
+        );
+    }
+
+    private void tickLogoutDeath(UUID playerId) {
+        PendingLogout pending = logoutDeaths.get(playerId);
+
+        if (pending == null) {
+            return;
+        }
+
+        if (Bukkit.getPlayer(playerId) != null) {
+            cancelLogoutDeath(playerId, true);
+            return;
+        }
+
+        if (restarting || round != pending.round()) {
+            cancelLogoutDeath(playerId, false);
+            return;
+        }
+
+        long remaining = pending.deadlineMillis() - System.currentTimeMillis();
+
+        if (remaining <= 0) {
+            logoutDeaths.remove(playerId);
+            pending.task().cancel();
+            pending.bar().removeAll();
+
+            plugin.getLogger().info(
+                    "Muerte por desconexión: " + pending.info().victimName()
+                            + " no volvió a tiempo."
+            );
+
+            restartRound(pending.info());
+            return;
+        }
+
+        pending.bar().setProgress(
+                Math.max(0.0, Math.min(1.0, remaining / (double) pending.totalMillis()))
+        );
+        pending.bar().setTitle(
+                logoutBarTitle(pending.info().victimName(), ceilSeconds(remaining))
+        );
+        addBarToOnlinePlayers(pending.bar());
+    }
+
+    private boolean cancelLogoutDeath(UUID playerId, boolean notifyPlayer) {
+        PendingLogout pending = logoutDeaths.remove(playerId);
+
+        if (pending == null) {
+            return false;
+        }
+
+        pending.task().cancel();
+        pending.bar().removeAll();
+
+        if (notifyPlayer) {
+            plugin.getLogger().info(
+                    "Desconexión de " + pending.info().victimName()
+                            + " cancelada: volvió a tiempo."
+            );
+
+            Player online = Bukkit.getPlayer(playerId);
+
+            if (online != null) {
+                online.sendMessage(
+                        "§aHas vuelto a tiempo. La cuenta de desconexión se canceló."
+                );
+            }
+        }
+
+        return true;
+    }
+
+    public void cancelAllLogoutDeaths() {
+        for (PendingLogout pending : logoutDeaths.values()) {
+            pending.task().cancel();
+            pending.bar().removeAll();
+        }
+
+        logoutDeaths.clear();
+    }
+
+    private String logoutBarTitle(String playerName, long secondsRemaining) {
+        return "§e" + playerName + " §7se desconectó §8| §c"
+                + formatSeconds(secondsRemaining) + " §7para morir";
+    }
+
+    private void addBarToOnlinePlayers(BossBar bar) {
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            bar.addPlayer(online);
+        }
+    }
+
+    private long ceilSeconds(long millis) {
+        return (millis + 999L) / 1000L;
+    }
+
+    private String formatSeconds(long seconds) {
+        long total = Math.max(0L, seconds);
+        return String.format("%02d:%02d", total / 60L, total % 60L);
+    }
+
+    private String dimensionLabel(World world) {
+        return switch (world.getEnvironment()) {
+            case NETHER -> "Nether";
+            case THE_END -> "End";
+            default -> "Overworld";
+        };
     }
 
     private void broadcastDeath(DeathInfo info, StatsManager.RoundEndResult result) {
@@ -1024,6 +1214,8 @@ public class GameManager {
     /* --------------------------------------------------------------------- */
 
     public void handleJoin(Player player) {
+        cancelLogoutDeath(player.getUniqueId(), true);
+
         World active = getActiveWorld();
 
         if (active == null) {

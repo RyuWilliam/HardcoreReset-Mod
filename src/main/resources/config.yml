@@ -36,3 +36,9 @@ death-history-size: 10
 
 # Rondas guardadas en el historial global (/rondas).
 round-history-size: 50
+
+# Segundos de gracia al desconectarse durante una ronda.
+# Si el jugador no vuelve antes de ese tiempo, la desconexión cuenta como
+# muerte y termina la ronda. Se muestra una boss bar con el contador.
+# 0 = desactivado.
+logout-death-seconds: 120
