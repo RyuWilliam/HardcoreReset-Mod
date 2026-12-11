@@ -90,7 +90,7 @@ public final class HardcoreReset extends JavaPlugin {
             return handleRunCommand(sender, args);
         }
 
-        if (command.getName().equalsIgnoreCase("muertes")) {
+        if (command.getName().equalsIgnoreCase("deaths")) {
             return handleMuertesCommand(sender, args);
         }
 
@@ -98,15 +98,15 @@ public final class HardcoreReset extends JavaPlugin {
             return handleStatsCommand(sender, args);
         }
 
-        if (command.getName().equalsIgnoreCase("ronda")) {
+        if (command.getName().equalsIgnoreCase("round")) {
             return handleRondaCommand(sender);
         }
 
-        if (command.getName().equalsIgnoreCase("rondas")) {
+        if (command.getName().equalsIgnoreCase("rounds")) {
             return handleRondasCommand(sender);
         }
 
-        if (command.getName().equalsIgnoreCase("desconect")) {
+        if (command.getName().equalsIgnoreCase("disconnect")) {
             if (!(sender instanceof Player player)) {
                 sender.sendMessage("§eEste comando solo lo puede usar un jugador.");
                 return true;
@@ -382,7 +382,7 @@ public final class HardcoreReset extends JavaPlugin {
             String alias,
             String[] args
     ) {
-        if (command.getName().equalsIgnoreCase("muertes")) {
+        if (command.getName().equalsIgnoreCase("deaths")) {
             if (args.length == 1 && "top".startsWith(args[0].toLowerCase())) {
                 return List.of("top");
             }

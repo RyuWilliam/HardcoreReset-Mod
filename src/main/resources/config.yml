@@ -34,7 +34,7 @@ show-deaths-in-join: true
 # Muertes guardadas en el historial de cada jugador.
 death-history-size: 10
 
-# Rondas guardadas en el historial global (/rondas).
+# Rondas guardadas en el historial global (/rounds).
 round-history-size: 50
 
 # Segundos de gracia al desconectarse durante una ronda.
