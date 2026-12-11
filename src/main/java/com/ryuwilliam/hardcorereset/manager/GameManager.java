@@ -15,6 +15,8 @@ import org.bukkit.boss.BarStyle;
 import org.bukkit.boss.BossBar;
 import org.bukkit.advancement.Advancement;
 import org.bukkit.advancement.AdvancementProgress;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
@@ -61,6 +63,9 @@ public class GameManager {
     private static final int CLEANUP_RETRY_PERIOD_TICKS = 20;
     private static final long CLEANUP_TIMEOUT_MILLIS = 30_000L;
 
+    private static final int LOGOUT_TICKET_RADIUS_CHUNKS = 3;
+    private static final double LOGOUT_MOB_RADIUS = 64.0;
+
     // Punto de llegada vanilla al End (plataforma de obsidiana).
     private static final int END_PLATFORM_X = 100;
     private static final int END_PLATFORM_Y = 49;
@@ -82,13 +87,20 @@ public class GameManager {
     // Desconexiones durante la ronda: si no vuelven antes del límite, mueren.
     private final Map<UUID, PendingLogout> logoutDeaths = new ConcurrentHashMap<>();
 
+    // Chunks mantenidos cargados/tickeando mientras corre un contador.
+    private final Map<ChunkKey, Integer> chunkTickets = new ConcurrentHashMap<>();
+
+    private record ChunkKey(String world, int x, int z) {
+    }
+
     private record PendingLogout(
             BukkitTask task,
             int generation,
             DeathInfo info,
             BossBar bar,
             long deadlineMillis,
-            long totalMillis
+            long totalMillis,
+            List<ChunkKey> tickets
     ) {
     }
 
@@ -277,6 +289,9 @@ public class GameManager {
 
         cancelLogoutDeath(playerId, false);
 
+        List<ChunkKey> tickets = keepLogoutAreaLoaded(player.getWorld(), location);
+        makeNearbyMobsPersistent(player.getWorld(), location);
+
         long totalMillis = seconds * 1000L;
         long deadline = System.currentTimeMillis() + totalMillis;
 
@@ -297,7 +312,15 @@ public class GameManager {
 
         logoutDeaths.put(
                 playerId,
-                new PendingLogout(task, roundGeneration, info, bar, deadline, totalMillis)
+                new PendingLogout(
+                        task,
+                        roundGeneration,
+                        info,
+                        bar,
+                        deadline,
+                        totalMillis,
+                        tickets
+                )
         );
 
         plugin.getLogger().info(
@@ -489,6 +512,7 @@ public class GameManager {
             logoutDeaths.remove(playerId);
             pending.task().cancel();
             pending.bar().removeAll();
+            releaseLogoutArea(pending.tickets());
 
             plugin.getLogger().info(
                     "Muerte por desconexión: " + pending.info().victimName()
@@ -517,6 +541,7 @@ public class GameManager {
 
         pending.task().cancel();
         pending.bar().removeAll();
+        releaseLogoutArea(pending.tickets());
 
         if (notifyPlayer && pending.generation() == roundGeneration) {
             plugin.getLogger().info(
@@ -540,9 +565,11 @@ public class GameManager {
         for (PendingLogout pending : logoutDeaths.values()) {
             pending.task().cancel();
             pending.bar().removeAll();
+            releaseLogoutArea(pending.tickets());
         }
 
         logoutDeaths.clear();
+        chunkTickets.clear();
 
         for (LegalLogout legal : legalLogouts.values()) {
             legal.task().cancel();
@@ -551,6 +578,63 @@ public class GameManager {
 
         legalLogouts.clear();
         safeLogouts.clear();
+    }
+
+    private List<ChunkKey> keepLogoutAreaLoaded(World world, Location location) {
+        List<ChunkKey> tickets = new ArrayList<>();
+        int centerX = location.getBlockX() >> 4;
+        int centerZ = location.getBlockZ() >> 4;
+
+        for (int dx = -LOGOUT_TICKET_RADIUS_CHUNKS; dx <= LOGOUT_TICKET_RADIUS_CHUNKS; dx++) {
+            for (int dz = -LOGOUT_TICKET_RADIUS_CHUNKS; dz <= LOGOUT_TICKET_RADIUS_CHUNKS; dz++) {
+                int chunkX = centerX + dx;
+                int chunkZ = centerZ + dz;
+                ChunkKey key = new ChunkKey(world.getName(), chunkX, chunkZ);
+                int count = chunkTickets.merge(key, 1, Integer::sum);
+
+                if (count == 1) {
+                    world.addPluginChunkTicket(chunkX, chunkZ, plugin);
+                }
+
+                tickets.add(key);
+            }
+        }
+
+        return tickets;
+    }
+
+    private void releaseLogoutArea(List<ChunkKey> tickets) {
+        if (tickets == null) {
+            return;
+        }
+
+        for (ChunkKey key : tickets) {
+            Integer remaining = chunkTickets.merge(key, -1, Integer::sum);
+
+            if (remaining == null || remaining > 0) {
+                continue;
+            }
+
+            chunkTickets.remove(key);
+            World world = Bukkit.getWorld(key.world());
+
+            if (world != null) {
+                world.removePluginChunkTicket(key.x(), key.z(), plugin);
+            }
+        }
+    }
+
+    private void makeNearbyMobsPersistent(World world, Location location) {
+        for (Entity entity : world.getNearbyEntities(
+                location,
+                LOGOUT_MOB_RADIUS,
+                LOGOUT_MOB_RADIUS,
+                LOGOUT_MOB_RADIUS
+        )) {
+            if (entity instanceof Mob mob) {
+                mob.setPersistent(true);
+            }
+        }
     }
 
     private String logoutBarTitle(String playerName, long secondsRemaining) {
