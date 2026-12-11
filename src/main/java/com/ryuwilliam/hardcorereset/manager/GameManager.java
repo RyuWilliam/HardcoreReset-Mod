@@ -104,7 +104,7 @@ public class GameManager {
     ) {
     }
 
-    // Desconexión legal con /desconect: cuenta atrás y autorización de salida.
+    // Desconexión legal con /disconnect: cuenta atrás y autorización de salida.
     private final Map<UUID, LegalLogout> legalLogouts = new ConcurrentHashMap<>();
     private final Set<UUID> safeLogouts = ConcurrentHashMap.newKeySet();
 
@@ -374,7 +374,7 @@ public class GameManager {
                             + formatSeconds(ceilSeconds(
                                     active.deadlineMillis() - System.currentTimeMillis()
                             ))
-                            + "§e. Usa §f/desconect cancel§e para cancelarla."
+                            + "§e. Usa §f/disconnect cancel§e para cancelarla."
             );
             return;
         }

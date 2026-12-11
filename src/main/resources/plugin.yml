@@ -14,25 +14,29 @@ commands:
     description: Comandos de las runs
     usage: /run reset
     permission: runs.admin
-  desconect:
+  disconnect:
     description: Inicia o cancela la cuenta atrás para una desconexión legal
-    usage: /desconect [cancel]
+    usage: /disconnect [cancel]
     aliases:
       - desconectar
-  muertes:
+  deaths:
     description: Muestra el contador de muertes por jugador
-    usage: /muertes [top|jugador]
+    usage: /deaths [top|jugador]
     aliases:
-      - deaths
+      - muertes
   stats:
     description: Muestra estadísticas completas de un jugador
     usage: /stats [jugador]
-  ronda:
+  round:
     description: Muestra información de la ronda actual
-    usage: /ronda
-  rondas:
+    usage: /round
+    aliases:
+      - ronda
+  rounds:
     description: Muestra el historial de rondas terminadas
-    usage: /rondas
+    usage: /rounds
+    aliases:
+      - rondas
 
 permissions:
   hardcorereset.admin:
