@@ -90,6 +90,19 @@ public class GameManager {
     ) {
     }
 
+    // Desconexión legal con /desconect: cuenta atrás y autorización de salida.
+    private final Map<UUID, LegalLogout> legalLogouts = new ConcurrentHashMap<>();
+    private final Set<UUID> safeLogouts = ConcurrentHashMap.newKeySet();
+
+    private record LegalLogout(
+            BukkitTask task,
+            BossBar bar,
+            long deadlineMillis,
+            long totalMillis,
+            int round
+    ) {
+    }
+
     // Guardamos SOLO el nombre del mundo. Nunca un World ni una Location entre
     // runs: los resolvemos con Bukkit.getWorld(...) cada vez que hacen falta.
     private String activeWorldName = DEFAULT_WORLD;
@@ -224,6 +237,16 @@ public class GameManager {
      * margen para volver; si no vuelve, la desconexión cuenta como muerte.
      */
     public void handleQuit(Player player) {
+        UUID playerId = player.getUniqueId();
+
+        if (safeLogouts.remove(playerId)) {
+            cancelLegalDisconnect(playerId);
+            plugin.getLogger().info("Desconexión legal de " + player.getName() + ".");
+            return;
+        }
+
+        cancelLegalDisconnect(playerId);
+
         int seconds = plugin.getConfig().getInt(CFG_LOGOUT_DEATH, 120);
 
         if (seconds <= 0
@@ -235,7 +258,6 @@ public class GameManager {
             return;
         }
 
-        UUID playerId = player.getUniqueId();
         Location location = player.getLocation();
 
         DeathInfo info = new DeathInfo(
@@ -280,6 +302,152 @@ public class GameManager {
                 "Desconexión de " + player.getName() + " durante la ronda " + round
                         + "; si no vuelve en " + seconds + "s, contará como muerte."
         );
+    }
+
+    /**
+     * Inicia la desconexión legal: el jugador debe permanecer en la ronda
+     * durante el contador. Si lo completa, podrá salir sin penalización.
+     */
+    public void requestLegalDisconnect(Player player) {
+        int seconds = plugin.getConfig().getInt(CFG_LOGOUT_DEATH, 120);
+
+        if (seconds <= 0) {
+            player.sendMessage(
+                    "§eLa penalización por desconexión está desactivada; puedes salir cuando quieras."
+            );
+            return;
+        }
+
+        if (!isRunWorld(player.getWorld().getName())) {
+            player.sendMessage(
+                    "§eNo estás en una ronda activa; puedes desconectarte sin penalización."
+            );
+            return;
+        }
+
+        if (restarting || round <= 0) {
+            player.sendMessage(
+                    "§eLa ronda ya está terminando; puedes desconectarte sin penalización."
+            );
+            return;
+        }
+
+        UUID playerId = player.getUniqueId();
+
+        if (safeLogouts.contains(playerId)) {
+            player.sendMessage(
+                    "§aYa tienes la desconexión legal completada. Puedes salir sin penalización."
+            );
+            return;
+        }
+
+        LegalLogout active = legalLogouts.get(playerId);
+
+        if (active != null) {
+            player.sendMessage(
+                    "§eYa estás en cuenta atrás de desconexión legal: §f"
+                            + formatSeconds(ceilSeconds(
+                                    active.deadlineMillis() - System.currentTimeMillis()
+                            ))
+            );
+            return;
+        }
+
+        long totalMillis = seconds * 1000L;
+        long deadline = System.currentTimeMillis() + totalMillis;
+
+        BossBar bar = Bukkit.createBossBar(
+                legalBarTitle(seconds),
+                BarColor.BLUE,
+                BarStyle.SOLID
+        );
+        bar.setProgress(1.0);
+        bar.addPlayer(player);
+
+        BukkitTask task = Bukkit.getScheduler().runTaskTimer(
+                plugin,
+                () -> tickLegalDisconnect(playerId),
+                20L,
+                20L
+        );
+
+        legalLogouts.put(
+                playerId,
+                new LegalLogout(task, bar, deadline, totalMillis, round)
+        );
+
+        player.sendMessage(
+                "§aDesconexión legal iniciada: §f" + seconds
+                        + "s§a. Si sales antes, se aplicará la penalización."
+        );
+        plugin.getLogger().info(
+                "Desconexión legal iniciada por " + player.getName()
+                        + " (" + seconds + "s)."
+        );
+    }
+
+    private void tickLegalDisconnect(UUID playerId) {
+        LegalLogout legal = legalLogouts.get(playerId);
+
+        if (legal == null) {
+            return;
+        }
+
+        Player player = Bukkit.getPlayer(playerId);
+
+        if (player == null) {
+            cancelLegalDisconnect(playerId);
+            return;
+        }
+
+        if (restarting || round != legal.round()) {
+            cancelLegalDisconnect(playerId);
+            return;
+        }
+
+        long remaining = legal.deadlineMillis() - System.currentTimeMillis();
+
+        if (remaining <= 0) {
+            legalLogouts.remove(playerId);
+            legal.task().cancel();
+            legal.bar().removeAll();
+            safeLogouts.add(playerId);
+
+            player.sendMessage(
+                    "§a§lDesconexión legal completada. §eYa puedes salir sin penalización."
+            );
+            player.sendTitle(
+                    "§a§lDESCONEXIÓN LEGAL",
+                    "§eYa puedes salir sin penalización",
+                    10,
+                    60,
+                    20
+            );
+            plugin.getLogger().info(
+                    "Desconexión legal completada por " + player.getName() + "."
+            );
+            return;
+        }
+
+        legal.bar().setProgress(
+                Math.max(0.0, Math.min(1.0, remaining / (double) legal.totalMillis()))
+        );
+        legal.bar().setTitle(legalBarTitle(ceilSeconds(remaining)));
+    }
+
+    private void cancelLegalDisconnect(UUID playerId) {
+        LegalLogout legal = legalLogouts.remove(playerId);
+
+        if (legal == null) {
+            return;
+        }
+
+        legal.task().cancel();
+        legal.bar().removeAll();
+    }
+
+    private String legalBarTitle(long secondsRemaining) {
+        return "§aDesconexión legal: §f" + formatSeconds(secondsRemaining);
     }
 
     private void tickLogoutDeath(UUID playerId) {
@@ -359,6 +527,14 @@ public class GameManager {
         }
 
         logoutDeaths.clear();
+
+        for (LegalLogout legal : legalLogouts.values()) {
+            legal.task().cancel();
+            legal.bar().removeAll();
+        }
+
+        legalLogouts.clear();
+        safeLogouts.clear();
     }
 
     private String logoutBarTitle(String playerName, long secondsRemaining) {
@@ -1460,6 +1636,7 @@ public class GameManager {
         }
 
         restarting = true;
+        cancelAllLogoutDeaths();
 
         Bukkit.broadcastMessage("");
         Bukkit.broadcastMessage("§c§lREINICIANDO RONDA");
