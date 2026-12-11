@@ -14,9 +14,11 @@ import org.bukkit.advancement.AdvancementProgress;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
+import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
 
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -48,6 +50,10 @@ public class GameManager {
     private static final String NETHER_SUFFIX = "_nether";
     private static final String END_SUFFIX = "_the_end";
     private static final String RUN_ID_NAMESPACE = "hardcorereset";
+
+    private static final int CLEANUP_INITIAL_DELAY_TICKS = 100;
+    private static final int CLEANUP_RETRY_PERIOD_TICKS = 20;
+    private static final long CLEANUP_TIMEOUT_MILLIS = 30_000L;
 
     // Punto de llegada vanilla al End (plataforma de obsidiana).
     private static final int END_PLATFORM_X = 100;
@@ -123,6 +129,10 @@ public class GameManager {
         // Crea/carga el Nether y el End de esta run para que los portales no
         // caigan en los mundos vanilla compartidos (the_nether / the_end).
         ensureRunDimensions(activeWorldName, currentSeed);
+
+        // Recupera mundos huérfanos de rondas anteriores que no se pudieron
+        // borrar (por ejemplo, si la limpieza se quedó sin reintentos).
+        sweepOrphanWorlds();
 
         // Recupera el cronómetro de la ronda si el servidor se reinició a mitad.
         plugin.getStatsManager().resumeRound(round, activeWorldName, currentSeed);
@@ -742,8 +752,15 @@ public class GameManager {
                 previousWorldName + END_SUFFIX
         );
 
+        Set<String> warned = new HashSet<>();
+        long deadline = System.currentTimeMillis() + CLEANUP_TIMEOUT_MILLIS;
+        BukkitTask[] timer = new BukkitTask[1];
+
         // Dar tiempo a que los jugadores terminen de salir del mundo anterior.
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+        // Si alguno sigue dentro, se reintenta cada segundo hasta vaciarlo.
+        timer[0] = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            boolean pending = false;
+
             for (String oldWorldName : oldWorlds) {
                 World oldWorld = Bukkit.getWorld(oldWorldName);
 
@@ -752,21 +769,31 @@ public class GameManager {
                 }
 
                 if (!oldWorld.getPlayers().isEmpty()) {
-                    plugin.getLogger().warning(
-                            "El mundo anterior '" + oldWorldName
-                                    + "' todavía tiene jugadores; no se descarga."
-                    );
+                    pending = true;
+
+                    if (warned.add(oldWorldName)) {
+                        plugin.getLogger().warning(
+                                "El mundo anterior '" + oldWorldName
+                                        + "' todavía tiene jugadores; se reintentará."
+                        );
+                    }
+
                     continue;
                 }
 
                 Path folder = oldWorld.getWorldPath();
-
                 boolean unloaded = Bukkit.unloadWorld(oldWorld, false);
 
                 if (!unloaded) {
-                    plugin.getLogger().warning(
-                            "No se pudo descargar el mundo anterior '" + oldWorldName + "'."
-                    );
+                    pending = true;
+
+                    if (warned.add(oldWorldName)) {
+                        plugin.getLogger().warning(
+                                "No se pudo descargar el mundo anterior '" + oldWorldName
+                                        + "'; se reintentará."
+                        );
+                    }
+
                     continue;
                 }
 
@@ -788,7 +815,153 @@ public class GameManager {
                     }
                 });
             }
-        }, 100L);
+
+            if (!pending) {
+                cancelTask(timer[0]);
+                return;
+            }
+
+            if (System.currentTimeMillis() >= deadline) {
+                plugin.getLogger().warning(
+                        "Se agotó el tiempo de limpieza de los mundos anteriores de '"
+                                + previousWorldName + "'. Pendientes: "
+                                + describePendingWorlds(oldWorlds)
+                );
+                cancelTask(timer[0]);
+            }
+        }, CLEANUP_INITIAL_DELAY_TICKS, CLEANUP_RETRY_PERIOD_TICKS);
+    }
+
+    private void cancelTask(BukkitTask task) {
+        if (task != null) {
+            task.cancel();
+        }
+    }
+
+    private String describePendingWorlds(List<String> names) {
+        List<String> pending = new ArrayList<>();
+
+        for (String name : names) {
+            if (Bukkit.getWorld(name) != null) {
+                pending.add(name);
+            }
+        }
+
+        return pending.isEmpty() ? "ninguno" : String.join(", ", pending);
+    }
+
+    /**
+     * Recorre el directorio de dimensiones y elimina los mundos que no
+     * pertenecen a la ronda activa. Recupera huérfanos de cualquier origen,
+     * incluidos los que dejó el bug de limpieza anterior.
+     */
+    private void sweepOrphanWorlds() {
+        Set<String> keep = new HashSet<>();
+        keep.add(DEFAULT_WORLD);
+        keep.add("the_nether");
+        keep.add("the_end");
+        keep.add(activeWorldName);
+        keep.add(netherWorldName());
+        keep.add(endWorldName());
+
+        Set<Path> dimensionDirs = new HashSet<>();
+        World main = Bukkit.getWorld(DEFAULT_WORLD);
+
+        if (main != null) {
+            dimensionDirs.add(main.getWorldPath()
+                    .resolve("dimensions")
+                    .resolve("minecraft")
+                    .toAbsolutePath()
+                    .normalize());
+        }
+
+        dimensionDirs.add(Bukkit.getWorldContainer()
+                .toPath()
+                .resolve("dimensions")
+                .resolve("minecraft")
+                .toAbsolutePath()
+                .normalize());
+
+        Set<Path> orphans = new HashSet<>();
+
+        for (Path directory : dimensionDirs) {
+            if (!Files.isDirectory(directory)) {
+                continue;
+            }
+
+            try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
+                for (Path child : stream) {
+                    if (!Files.isDirectory(child)) {
+                        continue;
+                    }
+
+                    String name = child.getFileName().toString();
+
+                    if (!keep.contains(name)) {
+                        orphans.add(child);
+                    }
+                }
+            } catch (IOException exception) {
+                plugin.getLogger().warning(
+                        "No se pudo revisar el directorio de dimensiones '" + directory
+                                + "': " + exception.getMessage()
+                );
+            }
+        }
+
+        if (orphans.isEmpty()) {
+            return;
+        }
+
+        boolean delete = plugin.getConfig().getBoolean(CFG_DELETE_OLD, true);
+
+        for (Path folder : orphans) {
+            String name = folder.getFileName().toString();
+            World world = Bukkit.getWorld(name);
+
+            if (world != null) {
+                if (!world.getPlayers().isEmpty()) {
+                    plugin.getLogger().warning(
+                            "El mundo huérfano '" + name
+                                    + "' todavía tiene jugadores; no se elimina al arrancar."
+                    );
+                    continue;
+                }
+
+                if (!Bukkit.unloadWorld(world, false)) {
+                    plugin.getLogger().warning(
+                            "No se pudo descargar el mundo huérfano '" + name + "'."
+                    );
+                    continue;
+                }
+            }
+
+            if (!delete) {
+                plugin.getLogger().info(
+                        "Mundo huérfano detectado (no se elimina por delete-old-worlds=false): "
+                                + folder
+                );
+                continue;
+            }
+
+            plugin.getLogger().info(
+                    "Barrido de arranque: eliminando mundo huérfano '" + name + "'."
+            );
+
+            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
+                try {
+                    deleteDirectory(folder);
+                    plugin.getLogger().info(
+                            "Mundo huérfano eliminado: " + folder
+                    );
+                } catch (IOException exception) {
+                    plugin.getLogger().warning(
+                            "No se pudo eliminar el mundo huérfano '" + folder
+                                    + "': " + exception.getMessage()
+                    );
+                }
+            });
+        }
     }
 
     private void deleteDirectory(Path path) throws IOException {
