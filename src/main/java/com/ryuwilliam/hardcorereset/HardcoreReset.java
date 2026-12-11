@@ -112,6 +112,11 @@ public final class HardcoreReset extends JavaPlugin {
                 return true;
             }
 
+            if (args.length > 0 && args[0].equalsIgnoreCase("cancel")) {
+                gameManager.cancelLegalDisconnectRequest(player);
+                return true;
+            }
+
             gameManager.requestLegalDisconnect(player);
             return true;
         }

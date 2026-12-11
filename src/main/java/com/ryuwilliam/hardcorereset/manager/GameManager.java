@@ -2,6 +2,7 @@ package com.ryuwilliam.hardcorereset.manager;
 
 import com.ryuwilliam.hardcorereset.HardcoreReset;
 import com.ryuwilliam.hardcorereset.model.DeathInfo;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -350,6 +351,7 @@ public class GameManager {
                             + formatSeconds(ceilSeconds(
                                     active.deadlineMillis() - System.currentTimeMillis()
                             ))
+                            + "§e. Usa §f/desconect cancel§e para cancelarla."
             );
             return;
         }
@@ -387,6 +389,21 @@ public class GameManager {
         );
     }
 
+    public void cancelLegalDisconnectRequest(Player player) {
+        UUID playerId = player.getUniqueId();
+        boolean safe = safeLogouts.remove(playerId);
+        LegalLogout legal = legalLogouts.get(playerId);
+
+        if (legal == null && !safe) {
+            player.sendMessage("§eNo tienes una desconexión legal en curso.");
+            return;
+        }
+
+        cancelLegalDisconnect(playerId);
+        player.sendMessage("§eDesconexión legal cancelada. Sigues jugando normalmente.");
+        plugin.getLogger().info("Desconexión legal cancelada por " + player.getName() + ".");
+    }
+
     private void tickLegalDisconnect(UUID playerId) {
         LegalLogout legal = legalLogouts.get(playerId);
 
@@ -414,19 +431,13 @@ public class GameManager {
             legal.bar().removeAll();
             safeLogouts.add(playerId);
 
-            player.sendMessage(
-                    "§a§lDesconexión legal completada. §eYa puedes salir sin penalización."
-            );
-            player.sendTitle(
-                    "§a§lDESCONEXIÓN LEGAL",
-                    "§eYa puedes salir sin penalización",
-                    10,
-                    60,
-                    20
-            );
             plugin.getLogger().info(
-                    "Desconexión legal completada por " + player.getName() + "."
+                    "Desconexión legal completada por " + player.getName()
+                            + "; expulsando sin ban."
             );
+            player.kick(Component.text(
+                    "Desconexión legal completada. Puedes volver cuando quieras."
+            ));
             return;
         }
 
