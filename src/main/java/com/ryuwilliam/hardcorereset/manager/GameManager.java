@@ -70,6 +70,7 @@ public class GameManager {
 
     private boolean restarting = false;
     private int round = 1;
+    private int roundGeneration = 0;
     private long currentSeed;
     private boolean hardcore = false;
 
@@ -82,7 +83,7 @@ public class GameManager {
 
     private record PendingLogout(
             BukkitTask task,
-            int round,
+            int generation,
             DeathInfo info,
             BossBar bar,
             long deadlineMillis,
@@ -99,7 +100,7 @@ public class GameManager {
             BossBar bar,
             long deadlineMillis,
             long totalMillis,
-            int round
+            int generation
     ) {
     }
 
@@ -295,7 +296,7 @@ public class GameManager {
 
         logoutDeaths.put(
                 playerId,
-                new PendingLogout(task, round, info, bar, deadline, totalMillis)
+                new PendingLogout(task, roundGeneration, info, bar, deadline, totalMillis)
         );
 
         plugin.getLogger().info(
@@ -373,7 +374,7 @@ public class GameManager {
 
         legalLogouts.put(
                 playerId,
-                new LegalLogout(task, bar, deadline, totalMillis, round)
+                new LegalLogout(task, bar, deadline, totalMillis, roundGeneration)
         );
 
         player.sendMessage(
@@ -400,7 +401,7 @@ public class GameManager {
             return;
         }
 
-        if (restarting || round != legal.round()) {
+        if (restarting || roundGeneration != legal.generation()) {
             cancelLegalDisconnect(playerId);
             return;
         }
@@ -462,7 +463,11 @@ public class GameManager {
             return;
         }
 
-        if (restarting || round != pending.round()) {
+        if (restarting || roundGeneration != pending.generation()) {
+            plugin.getLogger().info(
+                    "Contador de desconexión de " + pending.info().victimName()
+                            + " descartado: la ronda ya cambió."
+            );
             cancelLogoutDeath(playerId, false);
             return;
         }
@@ -502,7 +507,7 @@ public class GameManager {
         pending.task().cancel();
         pending.bar().removeAll();
 
-        if (notifyPlayer) {
+        if (notifyPlayer && pending.generation() == roundGeneration) {
             plugin.getLogger().info(
                     "Desconexión de " + pending.info().victimName()
                             + " cancelada: volvió a tiempo."
@@ -640,6 +645,8 @@ public class GameManager {
     }
 
     private void generateNewWorld() {
+        cancelAllLogoutDeaths();
+
         int newRound = round + 1;
 
         String previousWorldName = activeWorldName;
@@ -711,6 +718,7 @@ public class GameManager {
         activeWorldName = worldName;
         currentSeed = newWorld.getSeed();
         round = newRound;
+        roundGeneration++;
         saveState();
 
         // Arranca el cronómetro de la nueva ronda y suma la ronda a cada uno.
@@ -1390,7 +1398,9 @@ public class GameManager {
     /* --------------------------------------------------------------------- */
 
     public void handleJoin(Player player) {
-        cancelLogoutDeath(player.getUniqueId(), true);
+        if (player.isOnline()) {
+            cancelLogoutDeath(player.getUniqueId(), true);
+        }
 
         World active = getActiveWorld();
 
