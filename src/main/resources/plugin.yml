@@ -1,5 +1,5 @@
 name: HardcoreReset
-version: 1.4.2
+version: 1.4.3
 main: com.ryuwilliam.hardcorereset.HardcoreReset
 api-version: '26.3'
 description: Global hardcore world reset system
@@ -14,6 +14,11 @@ commands:
     description: Comandos de las runs
     usage: /run reset
     permission: runs.admin
+  desconect:
+    description: Inicia la cuenta atrás para una desconexión legal
+    usage: /desconect
+    aliases:
+      - desconectar
   muertes:
     description: Muestra el contador de muertes por jugador
     usage: /muertes [top|jugador]

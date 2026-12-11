@@ -3,6 +3,7 @@ package com.ryuwilliam.hardcorereset;
 import com.ryuwilliam.hardcorereset.listener.PlayerDeathListener;
 import com.ryuwilliam.hardcorereset.listener.PlayerJoinListener;
 import com.ryuwilliam.hardcorereset.listener.PlayerPortalListener;
+import com.ryuwilliam.hardcorereset.listener.PlayerQuitListener;
 import com.ryuwilliam.hardcorereset.listener.PlayerRunListener;
 import com.ryuwilliam.hardcorereset.manager.GameManager;
 import com.ryuwilliam.hardcorereset.manager.StatsManager;
@@ -50,6 +51,11 @@ public final class HardcoreReset extends JavaPlugin {
         );
 
         getServer().getPluginManager().registerEvents(
+                new PlayerQuitListener(this),
+                this
+        );
+
+        getServer().getPluginManager().registerEvents(
                 new PlayerRunListener(this),
                 this
         );
@@ -69,6 +75,7 @@ public final class HardcoreReset extends JavaPlugin {
     @Override
     public void onDisable() {
         if (gameManager != null) {
+            gameManager.cancelAllLogoutDeaths();
             gameManager.saveState();
         }
 
@@ -97,6 +104,16 @@ public final class HardcoreReset extends JavaPlugin {
 
         if (command.getName().equalsIgnoreCase("rondas")) {
             return handleRondasCommand(sender);
+        }
+
+        if (command.getName().equalsIgnoreCase("desconect")) {
+            if (!(sender instanceof Player player)) {
+                sender.sendMessage("§eEste comando solo lo puede usar un jugador.");
+                return true;
+            }
+
+            gameManager.requestLegalDisconnect(player);
+            return true;
         }
 
         if (!command.getName().equalsIgnoreCase("hcr")) {
@@ -407,6 +424,7 @@ public final class HardcoreReset extends JavaPlugin {
         changed |= ensure(config, "show-deaths-in-join", true);
         changed |= ensure(config, "death-history-size", 10);
         changed |= ensure(config, "round-history-size", 50);
+        changed |= ensure(config, "logout-death-seconds", 120);
 
         if (changed) {
             saveConfig();
