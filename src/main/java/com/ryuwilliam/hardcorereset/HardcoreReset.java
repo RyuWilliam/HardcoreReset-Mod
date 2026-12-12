@@ -11,6 +11,7 @@ import com.ryuwilliam.hardcorereset.model.DeathRecord;
 import com.ryuwilliam.hardcorereset.model.PlayerStats;
 import com.ryuwilliam.hardcorereset.model.RoundRecord;
 
+import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.Configuration;
@@ -118,6 +119,69 @@ public final class HardcoreReset extends JavaPlugin {
             }
 
             gameManager.requestLegalDisconnect(player);
+            return true;
+        }
+
+        if (command.getName().equalsIgnoreCase("disconnectadmin")) {
+            if (!sender.hasPermission("hardcorereset.admin")) {
+                sender.sendMessage("§cNo tienes permiso para usar este comando.");
+                return true;
+            }
+
+            if (args.length != 1) {
+                sender.sendMessage("§eUso: §f/disconnectadmin <jugador|all>");
+                return true;
+            }
+
+            if (args[0].equalsIgnoreCase("all")) {
+                int canceled = gameManager.cancelAllLogoutCounters();
+                sender.sendMessage(
+                        "§aContadores de desconexión cancelados: §f" + canceled
+                );
+                return true;
+            }
+
+            Player online = getServer().getPlayerExact(args[0]);
+            UUID playerId;
+            String playerName;
+
+            if (online != null) {
+                playerId = online.getUniqueId();
+                playerName = online.getName();
+            } else {
+                OfflinePlayer offline = getServer().getOfflinePlayer(args[0]);
+
+                if (!offline.hasPlayedBefore() && !offline.isOnline()) {
+                    sender.sendMessage(
+                            "§cNo se encontró el jugador '" + args[0] + "'."
+                    );
+                    return true;
+                }
+
+                playerId = offline.getUniqueId();
+                playerName = offline.getName() == null ? args[0] : offline.getName();
+            }
+
+            boolean canceled = gameManager.cancelLogoutCounter(playerId);
+
+            if (!canceled) {
+                sender.sendMessage(
+                        "§eNo hay contadores de desconexión activos para "
+                                + playerName + "."
+                );
+                return true;
+            }
+
+            sender.sendMessage(
+                    "§aContadores de desconexión cancelados para " + playerName + "."
+            );
+
+            if (online != null) {
+                online.sendMessage(
+                        "§eUn administrador ha cancelado tu contador de desconexión."
+                );
+            }
+
             return true;
         }
 
@@ -385,6 +449,28 @@ public final class HardcoreReset extends JavaPlugin {
         if (command.getName().equalsIgnoreCase("deaths")) {
             if (args.length == 1 && "top".startsWith(args[0].toLowerCase())) {
                 return List.of("top");
+            }
+
+            return Collections.emptyList();
+        }
+
+        if (command.getName().equalsIgnoreCase("disconnectadmin")) {
+            if (!sender.hasPermission("hardcorereset.admin")) {
+                return Collections.emptyList();
+            }
+
+            if (args.length == 1) {
+                List<String> names = new ArrayList<>();
+                names.add("all");
+
+                for (Player player : getServer().getOnlinePlayers()) {
+                    names.add(player.getName());
+                }
+
+                names.removeIf(
+                        name -> !name.toLowerCase().startsWith(args[0].toLowerCase())
+                );
+                return names;
             }
 
             return Collections.emptyList();

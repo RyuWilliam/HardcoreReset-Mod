@@ -19,6 +19,10 @@ commands:
     usage: /disconnect [cancel]
     aliases:
       - desconectar
+  disconnectadmin:
+    description: Cancela los contadores de desconexión de un jugador
+    usage: /disconnectadmin <jugador|all>
+    permission: hardcorereset.admin
   deaths:
     description: Muestra el contador de muertes por jugador
     usage: /deaths [top|jugador]
