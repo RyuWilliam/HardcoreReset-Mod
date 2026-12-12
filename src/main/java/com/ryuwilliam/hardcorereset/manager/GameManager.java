@@ -580,6 +580,32 @@ public class GameManager {
         safeLogouts.clear();
     }
 
+    public boolean cancelLogoutCounter(UUID playerId) {
+        boolean canceled = false;
+
+        if (logoutDeaths.containsKey(playerId)) {
+            cancelLogoutDeath(playerId, false);
+            canceled = true;
+        }
+
+        if (legalLogouts.containsKey(playerId)) {
+            cancelLegalDisconnect(playerId);
+            canceled = true;
+        }
+
+        if (safeLogouts.remove(playerId)) {
+            canceled = true;
+        }
+
+        return canceled;
+    }
+
+    public int cancelAllLogoutCounters() {
+        int count = logoutDeaths.size() + legalLogouts.size() + safeLogouts.size();
+        cancelAllLogoutDeaths();
+        return count;
+    }
+
     private List<ChunkKey> keepLogoutAreaLoaded(World world, Location location) {
         List<ChunkKey> tickets = new ArrayList<>();
         int centerX = location.getBlockX() >> 4;
