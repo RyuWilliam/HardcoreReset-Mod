@@ -18,6 +18,7 @@ import org.bukkit.advancement.AdvancementProgress;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerQuitEvent.QuitReason;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.scheduler.BukkitTask;
@@ -247,10 +248,19 @@ public class GameManager {
     }
 
     /**
-     * Gestiona la desconexión de un jugador durante la ronda. Se le da un
-     * margen para volver; si no vuelve, la desconexión cuenta como muerte.
+     * Gestiona la desconexión de un jugador durante la ronda.
+     *
+     * - DISCONNECTED (cierre del cliente / Guardar y salir): cierra la ronda
+     *   al instante.
+     * - TIMED_OUT (caída de internet/ping): da un margen para reconectar; si
+     *   no vuelve, cuenta como muerte.
+     * - KICKED / ERRONEOUS_STATE: no cuentan.
      */
-    public void handleQuit(Player player) {
+    public void handleQuit(Player player, QuitReason reason) {
+        if (Bukkit.getServer().isStopping()) {
+            return;
+        }
+
         UUID playerId = player.getUniqueId();
 
         if (safeLogouts.remove(playerId)) {
@@ -272,25 +282,35 @@ public class GameManager {
             return;
         }
 
-        Location location = player.getLocation();
+        if (reason == QuitReason.KICKED || reason == QuitReason.ERRONEOUS_STATE) {
+            plugin.getLogger().info(
+                    "Salida de " + player.getName() + " (" + reason
+                            + "); no cuenta como desconexión."
+            );
+            return;
+        }
 
-        DeathInfo info = new DeathInfo(
-                playerId,
-                player.getName(),
-                "DISCONNECT",
-                "se desconectó",
-                null,
-                dimensionLabel(player.getWorld()),
-                location.getBlockX(),
-                location.getBlockY(),
-                location.getBlockZ(),
-                System.currentTimeMillis()
-        );
+        if (reason == QuitReason.DISCONNECTED) {
+            cancelLogoutDeath(playerId, false);
+
+            DeathInfo info = buildDisconnectInfo(player, "cerró la conexión");
+
+            plugin.getLogger().info(
+                    "Cierre de conexión de " + player.getName()
+                            + " durante la ronda; se reinicia la ronda."
+            );
+
+            restartRound(info);
+            return;
+        }
+
+        // TIMED_OUT (o una razón desconocida): margen para reconectar.
+        DeathInfo info = buildDisconnectInfo(player, "perdió la conexión");
 
         cancelLogoutDeath(playerId, false);
 
-        List<ChunkKey> tickets = keepLogoutAreaLoaded(player.getWorld(), location);
-        makeNearbyMobsPersistent(player.getWorld(), location);
+        List<ChunkKey> tickets = keepLogoutAreaLoaded(player.getWorld(), player.getLocation());
+        makeNearbyMobsPersistent(player.getWorld(), player.getLocation());
 
         long totalMillis = seconds * 1000L;
         long deadline = System.currentTimeMillis() + totalMillis;
@@ -324,8 +344,25 @@ public class GameManager {
         );
 
         plugin.getLogger().info(
-                "Desconexión de " + player.getName() + " durante la ronda " + round
+                "Timeout de red de " + player.getName() + " durante la ronda " + round
                         + "; si no vuelve en " + seconds + "s, contará como muerte."
+        );
+    }
+
+    private DeathInfo buildDisconnectInfo(Player player, String causeLabel) {
+        Location location = player.getLocation();
+
+        return new DeathInfo(
+                player.getUniqueId(),
+                player.getName(),
+                "DISCONNECT",
+                causeLabel,
+                null,
+                dimensionLabel(player.getWorld()),
+                location.getBlockX(),
+                location.getBlockY(),
+                location.getBlockZ(),
+                System.currentTimeMillis()
         );
     }
 
