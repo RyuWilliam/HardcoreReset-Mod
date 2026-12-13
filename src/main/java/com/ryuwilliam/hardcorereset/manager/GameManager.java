@@ -34,6 +34,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1388,36 +1389,70 @@ public class GameManager {
      * incluidos los que dejó el bug de limpieza anterior.
      */
     private void sweepOrphanWorlds() {
+        if (activeWorldName == null || activeWorldName.isBlank()) {
+            plugin.getLogger().warning(
+                    "Barrido de mundos huérfanos cancelado: active-world está vacío."
+            );
+            return;
+        }
+
         Set<String> keep = new HashSet<>();
         keep.add(DEFAULT_WORLD);
+        keep.add("overworld");
         keep.add("the_nether");
         keep.add("the_end");
         keep.add(activeWorldName);
         keep.add(netherWorldName());
         keep.add(endWorldName());
 
-        Set<Path> dimensionDirs = new HashSet<>();
         World main = Bukkit.getWorld(DEFAULT_WORLD);
 
-        if (main != null) {
-            dimensionDirs.add(main.getWorldPath()
-                    .resolve("dimensions")
-                    .resolve("minecraft")
-                    .toAbsolutePath()
-                    .normalize());
+        if (main == null && !Bukkit.getWorlds().isEmpty()) {
+            main = Bukkit.getWorlds().get(0);
         }
 
-        dimensionDirs.add(Bukkit.getWorldContainer()
-                .toPath()
-                .resolve("dimensions")
-                .resolve("minecraft")
-                .toAbsolutePath()
-                .normalize());
+        if (main != null) {
+            keep.add(main.getName());
 
-        Set<Path> orphans = new HashSet<>();
+            Path mainPath = main.getWorldPath();
+
+            if (mainPath != null && mainPath.getFileName() != null) {
+                keep.add(mainPath.getFileName().toString());
+            }
+        }
+
+        if (!keep.contains(activeWorldName)) {
+            plugin.getLogger().warning(
+                    "Barrido de mundos huérfanos cancelado: la ronda activa '"
+                            + activeWorldName + "' no está protegida."
+            );
+            return;
+        }
+
+        Set<Path> dimensionDirs = findDimensionDirectories();
+
+        if (dimensionDirs.isEmpty()) {
+            plugin.getLogger().warning(
+                    "Barrido de mundos huérfanos cancelado: no se encontró ningún "
+                            + "directorio dimensions/minecraft."
+            );
+            return;
+        }
+
+        for (Path directory : dimensionDirs) {
+            plugin.getLogger().info(
+                    "Barrido de mundos huérfanos: escaneando " + directory
+            );
+        }
+
+        Set<Path> orphans = new LinkedHashSet<>();
+        int scanned = 0;
 
         for (Path directory : dimensionDirs) {
             if (!Files.isDirectory(directory)) {
+                plugin.getLogger().warning(
+                        "Barrido de mundos huérfanos: no es un directorio válido: " + directory
+                );
                 continue;
             }
 
@@ -1427,11 +1462,15 @@ public class GameManager {
                         continue;
                     }
 
+                    scanned++;
+
                     String name = child.getFileName().toString();
 
-                    if (!keep.contains(name)) {
-                        orphans.add(child);
+                    if (isProtectedWorld(name, keep)) {
+                        continue;
                     }
+
+                    orphans.add(child);
                 }
             } catch (IOException exception) {
                 plugin.getLogger().warning(
@@ -1441,7 +1480,16 @@ public class GameManager {
             }
         }
 
+        plugin.getLogger().info(
+                "Barrido de mundos huérfanos: directorios=" + dimensionDirs.size()
+                        + ", mundos=" + scanned
+                        + ", huérfanos=" + orphans.size() + "."
+        );
+
         if (orphans.isEmpty()) {
+            plugin.getLogger().info(
+                    "Barrido de mundos huérfanos: no hay nada que eliminar."
+            );
             return;
         }
 
@@ -1449,6 +1497,15 @@ public class GameManager {
 
         for (Path folder : orphans) {
             String name = folder.getFileName().toString();
+
+            if (isProtectedWorld(name, keep)) {
+                plugin.getLogger().warning(
+                        "Barrido de mundos huérfanos: se omite '" + name
+                                + "' porque pertenece a la ronda activa o al servidor."
+                );
+                continue;
+            }
+
             World world = Bukkit.getWorld(name);
 
             if (world != null) {
@@ -1494,6 +1551,68 @@ public class GameManager {
                 }
             });
         }
+    }
+
+    private Set<Path> findDimensionDirectories() {
+        Set<Path> directories = new LinkedHashSet<>();
+        Path container = Bukkit.getWorldContainer()
+                .toPath()
+                .toAbsolutePath()
+                .normalize();
+
+        Path preferred = container
+                .resolve(DEFAULT_WORLD)
+                .resolve("dimensions")
+                .resolve("minecraft")
+                .toAbsolutePath()
+                .normalize();
+
+        if (Files.isDirectory(preferred)) {
+            directories.add(preferred);
+            return directories;
+        }
+
+        plugin.getLogger().warning(
+                "No existe el directorio de dimensiones '" + preferred
+                        + "'; se buscarán carpetas dimensions/minecraft bajo "
+                        + container + "."
+        );
+
+        try (DirectoryStream<Path> levels = Files.newDirectoryStream(container)) {
+            for (Path level : levels) {
+                if (!Files.isDirectory(level)) {
+                    continue;
+                }
+
+                Path candidate = level
+                        .resolve("dimensions")
+                        .resolve("minecraft")
+                        .toAbsolutePath()
+                        .normalize();
+
+                if (Files.isDirectory(candidate)) {
+                    directories.add(candidate);
+                }
+            }
+        } catch (IOException exception) {
+            plugin.getLogger().warning(
+                    "No se pudo buscar dimensions/minecraft bajo '" + container
+                            + "': " + exception.getMessage()
+            );
+        }
+
+        return directories;
+    }
+
+    private boolean isProtectedWorld(String name, Set<String> keep) {
+        return keep.contains(name)
+                || name.equals(activeWorldName)
+                || name.equals(DEFAULT_WORLD)
+                || name.equals("overworld")
+                || name.equals("the_nether")
+                || name.equals("the_end")
+                || name.equals(netherWorldName())
+                || name.equals(endWorldName());
     }
 
     private void deleteDirectory(Path path) throws IOException {
