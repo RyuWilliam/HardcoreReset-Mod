@@ -20,6 +20,6 @@ public class PlayerQuitListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent event) {
-        plugin.getGameManager().handleQuit(event.getPlayer());
+        plugin.getGameManager().handleQuit(event.getPlayer(), event.getReason());
     }
 }
